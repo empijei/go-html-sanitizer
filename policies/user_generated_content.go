@@ -140,16 +140,23 @@ func UserGeneratedContent() *sanitize.Policy {
 		},
 	}
 
-	maps.Insert(p.Allow, maps.All(AllowLists))
-	maps.Insert(p.Allow, maps.All(AllowImages))
-	maps.Insert(p.Allow, maps.All(AllowTables))
-	maps.Insert(p.Allow, maps.All(AllowGlobalStandard))
+	insertFilterClone(p.Allow, AllowLists)
+	insertFilterClone(p.Allow, AllowImages)
+	insertFilterClone(p.Allow, AllowTables)
+	insertFilterClone(p.Allow, AllowGlobalStandard)
 
 	AddAttributeCrossOrigin(p)
 	AddAttributeRel(p)
 	AddAttributeTarget(p)
+	PrefixIDs(p, DefaultIDPrefix)
 
 	return p
+}
+
+func insertFilterClone(dst, src sanitize.Filter) {
+	for tag, attrs := range src {
+		dst[tag] = maps.Clone(attrs)
+	}
 }
 
 var (

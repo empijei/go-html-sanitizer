@@ -45,16 +45,19 @@ func (u *URIs) Validator(tag sanitize.TagName, attr sanitize.AttributeName) (val
 }
 
 func (u *URIs) valid(rawurl string) bool {
-	rawurl = strings.TrimSpace(rawurl)
+	if rawurl == "" {
+		return false
+	}
 	if containsWhiteSpace(rawurl) {
 		// URLs cannot contain whitespace, unless it is a data-uri
 		if !strings.HasPrefix(rawurl, `data:`) {
 			return false
 		}
+		// Reject leading or trailing whitespace even on data-uris.
+		if rawurl != strings.TrimSpace(rawurl) {
+			return false
+		}
 		rawurl = stripNewLines(rawurl)
-	}
-	if rawurl == "" {
-		return false
 	}
 	pu, err := url.Parse(rawurl)
 	if err != nil {
@@ -63,10 +66,12 @@ func (u *URIs) valid(rawurl string) bool {
 	if pu.String() != rawurl {
 		return false
 	}
-	if !pu.IsAbs() && u.BlockRelative {
-		return false
-	}
 	if pu.Scheme == "" {
+		// Reject protocol-relative URLs (e.g. "//example.com/path") so they
+		// cannot bypass AllowSchemes host/scheme checks or target hardening.
+		if pu.Host != "" || strings.HasPrefix(rawurl, "//") {
+			return false
+		}
 		return !u.BlockRelative
 	}
 	check, ok := u.AllowSchemes[pu.Scheme]

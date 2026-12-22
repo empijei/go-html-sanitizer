@@ -82,6 +82,9 @@ func StyleAttribute(sf StyleFilter) AttributeModifier {
 		style := &(*attrs)[pos]
 		style.Val = serializeStyle(func(yield func(StyleToken) bool) {
 			for tok := range tokenizeStyleAttr(style.Val) {
+				if isUnsafeStyleToken(tok) {
+					continue
+				}
 				if !sf(tag, tok) {
 					continue
 				}
@@ -96,26 +99,41 @@ func StyleAttribute(sf StyleFilter) AttributeModifier {
 	}
 }
 
+func isUnsafeStyleToken(tok StyleToken) bool {
+	switch tok.Property {
+	case "behavior", "-moz-binding":
+		return true
+	}
+	low := strings.ToLower(tok.Expression)
+	for _, bad := range []string{
+		"url(",
+		"image-set(",
+		"-webkit-image-set(",
+		"expression(",
+		"javascript:",
+		"vbscript:",
+		"data:",
+		"@import",
+	} {
+		if strings.Contains(low, bad) {
+			return true
+		}
+	}
+	return false
+}
+
 /*
-Implementaton of https://drafts.csswg.org/css-style-attr/#syntax and https://www.w3.org/TR/CSS2/grammar.html
+Implementation of https://drafts.csswg.org/css-style-attr/#syntax and https://www.w3.org/TR/CSS2/grammar.html
 linked by https://html.spec.whatwg.org/#the-style-attribute.
 
-Note that following the CSS2.1 convention, comment tokens are not shown in the rule above.
-
-The interpreter must parse the style attribute's value using the same forward-compatible
-parsing rules that apply to parsing declaration block contents in a normal CSS style sheet
-(see chapter 4 of the CSS2.1 specification [CSS21]), with the following addition:
-when the UA expects the start of a declaration or at-rule (i.e., an IDENT token or an ATKEYWORD token)
-but finds an unexpected token instead, that token is considered to be the first token of a malformed declaration.
-I.e., the rule for malformed declarations, rather than malformed statements, is used to determine which tokens to ignore in that case.
-
-Note that because there is no open brace delimiting the declaration list in the CSS style attribute syntax,
-a close brace (}) in the style attribute's value does not terminate the style data: it is merely an invalid token.
-
-Although the grammar allows it, no at-rule valid in style attributes is define at the moment.
-The forward-compatible parsing rules are such that a declaration following an at-rule is not ignored:
-
-<span style="@unsupported { splines: reticulating } color: green">
+The tokenizer enforces strict security invariants:
+  - CSS comments (/* ... *​/) are stripped (replaced with a single space inside
+    expressions so comments cannot glue tokens together); unclosed comments abort.
+  - Property names must be valid ASCII CSS identifiers ([a-zA-Z_-][a-zA-Z0-9_-]*).
+  - Backslash escapes (\), NUL bytes, control characters, braces ({}), @-rules,
+    and unbalanced quotes/parentheses are rejected.
+  - !important is matched case-insensitively and tolerates interleaved whitespace/comments.
+  - Malformed declarations are discarded up to the next top-level semicolon.
 */
 
 // StyleToken is a token obtained from parsing a style attribute.
@@ -149,186 +167,256 @@ func serializeStyle(toks iter.Seq[StyleToken]) string {
 	return sb.String()
 }
 
-type styleCursor struct {
-	data  string
-	entry StyleToken
-	yield func(StyleToken) bool
+func isCSSIdentStart(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-' || b == '_'
 }
-type styleTokState func(*styleCursor) styleTokState
 
-// declaration
-//
-//	: property ':' S* expr prio?
-//
-// property
-//
-//	: IDENT S*
-//
-// ident		-?{nmstart}{nmchar}*
-// nmstart		[_a-z]|{nonascii}|{escape}
-// nmchar		[_a-z0-9-]|{nonascii}|{escape}
-// nonascii	[\240-\377]
-// escape		{unicode}|\\[^\r\n\f0-9a-f]
-// .
-var stateDeclaration styleTokState
+func isCSSIdentChar(b byte) bool {
+	return isCSSIdentStart(b) || (b >= '0' && b <= '9')
+}
 
-func init() {
-	stateDeclaration = func(cur *styleCursor) styleTokState {
-		// We can relax the parsing since we use an allowlist immediately after.
-		var (
-			began bool
-			pos   int
-		)
-	scan:
-		for {
-			r, s := utf8.DecodeRuneInString(cur.data[pos:])
-			if s == 0 {
-				return nil
+// skipSpaceAndComments skips whitespace and CSS comments.
+// Returns ok == false if an unclosed comment is encountered.
+func skipSpaceAndComments(s string) (rem string, ok bool) {
+	pos := 0
+	for pos < len(s) {
+		if pos+1 < len(s) && s[pos] == '/' && s[pos+1] == '*' {
+			end := strings.Index(s[pos+2:], "*/")
+			if end < 0 {
+				return "", false
 			}
-			pos += s
-			switch {
-			case r == ':':
-				break scan
-			case !unicode.IsSpace(r):
-				began = true
-			default:
-			}
+			pos += 2 + end + 2
+			continue
 		}
-		if !began {
-			return nil
+		r, size := utf8.DecodeRuneInString(s[pos:])
+		if size == 0 || !unicode.IsSpace(r) {
+			break
 		}
-		cur.entry.Property = strings.ToLower(strings.TrimSpace(cur.data[:pos-1]))
-		cur.data = cur.data[pos:]
-		return stateExpr
+		pos += size
 	}
+	return s[pos:], true
 }
 
-// expr
-//
-//	: term [ operator? term ]*
-//
-// term
-//
-//	: unary_operator?
-//	  [ NUMBER S* | PERCENTAGE S* | LENGTH S* | EMS S* | EXS S* | ANGLE S* | TIME S* | FREQ S* ]
-//	| STRING S* | IDENT S* | URI S* | hexcolor | function
-//
-// function
-//
-//	: FUNCTION S* expr ')' S*
-//
-// hexcolor (3 or 6 hex-digits)
-//
-//	: HASH S*
-//
-// operator
-//
-//	: '/' S* | ',' S*
-var stateExpr styleTokState
-
-func init() {
-	stateExpr = func(cur *styleCursor) styleTokState {
-		// We can relax the parsing since we use an allowlist immediately after.
-		var (
-			began        bool
-			pos          int
-			prio         bool
-			lastNonSpace int
-		)
-	scan:
-		for {
-			r, s := utf8.DecodeRuneInString(cur.data[pos:])
-			if s == 0 {
-				break
-			}
-			pos += s
-			switch {
-			case unicode.IsSpace(r):
+// skipMalformedDecl advances past a malformed declaration (or at-rule block)
+// to the start of the next declaration. Returns "" if input ends or contains
+// an unclosed comment/string/block.
+func skipMalformedDecl(s string, isAtRule bool) string {
+	var (
+		inQuote    byte
+		braceDepth int
+		parenDepth int
+	)
+	for i := 0; i < len(s); {
+		b := s[i]
+		if inQuote != 0 {
+			if b == '\\' {
+				i += 2
 				continue
-			case r == '!':
-				prio = true
-				break scan
-			case r == ';':
-				break scan
-			default:
-				lastNonSpace = pos
-				began = true
 			}
-		}
-		if !began {
-			return nil
-		}
-		cur.entry.Expression = strings.TrimSpace(cur.data[:lastNonSpace])
-		cur.data = cur.data[pos:]
-		if prio {
-			return statePrio
-		}
-		if !cur.yield(cur.entry) {
-			return nil
-		}
-		cur.entry = StyleToken{}
-		return stateDeclaration
-	}
-}
-
-// prio
-//
-//	: IMPORTANT_SYM S*
-//
-//	 "!"({w}|{comment})*{I}{M}{P}{O}{R}{T}{A}{N}{T}	{return IMPORTANT_SYM;}
-var statePrio styleTokState
-
-func init() {
-	statePrio = func(cur *styleCursor) styleTokState {
-		var (
-			pos       int
-			begun, ok bool
-			priok     int
-			keyword   = "important"
-		)
-	scan:
-		for {
-			r, s := utf8.DecodeRuneInString(cur.data[pos:])
-			if s == 0 {
-				break
+			if b == inQuote {
+				inQuote = 0
 			}
-			pos += s
-			switch {
-			case (!begun || ok) && unicode.IsSpace(r):
-				continue
-			case priok < len(keyword) && r == rune(keyword[priok]):
-				begun = true
-				priok++
-				if priok == len(keyword) {
-					ok = true
+			i++
+			continue
+		}
+		if b == '/' && i+1 < len(s) && s[i+1] == '*' {
+			end := strings.Index(s[i+2:], "*/")
+			if end < 0 {
+				return ""
+			}
+			i += 2 + end + 2
+			continue
+		}
+		switch b {
+		case '"', '\'':
+			inQuote = b
+		case '{':
+			braceDepth++
+		case '}':
+			if braceDepth > 0 {
+				braceDepth--
+				if isAtRule && braceDepth == 0 && parenDepth == 0 {
+					return s[i+1:]
 				}
-			case r == ';':
-				break scan
-			default:
-				return nil
+			}
+		case '(':
+			parenDepth++
+		case ')':
+			if parenDepth > 0 {
+				parenDepth--
+			}
+		case ';':
+			if braceDepth == 0 && parenDepth == 0 {
+				return s[i+1:]
 			}
 		}
-		if !begun || !ok {
-			return nil
-		}
-		cur.entry.Important = true
-		cur.data = cur.data[pos:]
-		if !cur.yield(cur.entry) {
-			return nil
-		}
-		cur.entry = StyleToken{}
-		return stateDeclaration
+		i++
 	}
+	return ""
+}
+
+// parsePrio parses the text after '!' up to ';' or EOF.
+// Returns valid == true if it matches "important" (case-insensitively) with
+// only optional whitespace/comments around it.
+func parsePrio(s string) (rem string, valid bool) {
+	s, ok := skipSpaceAndComments(s)
+	if !ok {
+		return "", false
+	}
+	const kw = "important"
+	if len(s) < len(kw) || !strings.EqualFold(s[:len(kw)], kw) {
+		return skipMalformedDecl(s, false), false
+	}
+	s = s[len(kw):]
+	s, ok = skipSpaceAndComments(s)
+	if !ok {
+		return "", false
+	}
+	if s == "" {
+		return "", true
+	}
+	if s[0] == ';' {
+		return s[1:], true
+	}
+	return skipMalformedDecl(s, false), false
+}
+
+// parseExpr parses the expression (and optional !important) after ':'.
+func parseExpr(s string) (expr string, important bool, rem string, valid bool) {
+	var (
+		sb         strings.Builder
+		inQuote    byte
+		parenDepth int
+		pos        int
+	)
+	for pos < len(s) {
+		if inQuote != 0 {
+			r, size := utf8.DecodeRuneInString(s[pos:])
+			if size == 0 {
+				return "", false, "", false
+			}
+			pos += size
+			if r == rune(inQuote) {
+				inQuote = 0
+				sb.WriteRune(r)
+				continue
+			}
+			if r == '\\' || r == '\x00' || r == '\n' || r == '\r' || r == '\f' || r == ';' || r == '!' {
+				return "", false, skipMalformedDecl(s[pos:], false), false
+			}
+			sb.WriteRune(r)
+			continue
+		}
+
+		if s[pos] == '/' && pos+1 < len(s) && s[pos+1] == '*' {
+			end := strings.Index(s[pos+2:], "*/")
+			if end < 0 {
+				return "", false, "", false
+			}
+			// Replace comments with a single space so comments cannot fuse
+			// adjacent tokens into a different token (e.g. u/**/rl(...)).
+			sb.WriteByte(' ')
+			pos += 2 + end + 2
+			continue
+		}
+
+		r, size := utf8.DecodeRuneInString(s[pos:])
+		if size == 0 {
+			break
+		}
+		pos += size
+		switch {
+		case r == '"' || r == '\'':
+			inQuote = byte(r)
+			sb.WriteRune(r)
+		case r == '(':
+			parenDepth++
+			sb.WriteRune(r)
+		case r == ')':
+			if parenDepth == 0 {
+				return "", false, skipMalformedDecl(s[pos:], false), false
+			}
+			parenDepth--
+			sb.WriteRune(r)
+		case r == '\\' || r == '\x00' || r == '{' || r == '}' || r == '@':
+			return "", false, skipMalformedDecl(s[pos-size:], false), false
+		case r < 0x20 && r != '\t' && r != '\n' && r != '\r' && r != '\f':
+			return "", false, skipMalformedDecl(s[pos:], false), false
+		case r == ';':
+			if parenDepth != 0 {
+				return "", false, s[pos:], false
+			}
+			expr = strings.TrimSpace(sb.String())
+			return expr, false, s[pos:], expr != ""
+		case r == '!':
+			if parenDepth != 0 {
+				return "", false, skipMalformedDecl(s[pos:], false), false
+			}
+			rem, ok := parsePrio(s[pos:])
+			if !ok {
+				return "", false, rem, false
+			}
+			expr = strings.TrimSpace(sb.String())
+			return expr, true, rem, expr != ""
+		default:
+			sb.WriteRune(r)
+		}
+	}
+	if inQuote != 0 || parenDepth != 0 {
+		return "", false, "", false
+	}
+	expr = strings.TrimSpace(sb.String())
+	return expr, false, "", expr != ""
 }
 
 func tokenizeStyleAttr(val string) iter.Seq[StyleToken] {
 	return func(yield func(StyleToken) bool) {
-		state := stateDeclaration
-		cur := &styleCursor{data: val, yield: yield}
-		for {
-			state = state(cur)
-			if state == nil || cur.data == "" {
-				break
+		s := val
+		for len(s) > 0 {
+			var ok bool
+			s, ok = skipSpaceAndComments(s)
+			if !ok || len(s) == 0 {
+				return
+			}
+			if s[0] == ';' {
+				s = s[1:]
+				continue
+			}
+			if s[0] == '@' {
+				s = skipMalformedDecl(s, true)
+				continue
+			}
+			if !isCSSIdentStart(s[0]) {
+				s = skipMalformedDecl(s, false)
+				continue
+			}
+			end := 1
+			for end < len(s) && isCSSIdentChar(s[end]) {
+				end++
+			}
+			prop := strings.ToLower(s[:end])
+			rest, ok := skipSpaceAndComments(s[end:])
+			if !ok {
+				return
+			}
+			if len(rest) == 0 {
+				return
+			}
+			if rest[0] != ':' {
+				s = skipMalformedDecl(rest, false)
+				continue
+			}
+			expr, important, next, valid := parseExpr(rest[1:])
+			s = next
+			if !valid {
+				continue
+			}
+			if !yield(StyleToken{
+				Property:   prop,
+				Expression: expr,
+				Important:  important,
+			}) {
+				return
 			}
 		}
 	}

@@ -29,10 +29,46 @@ monospace ;position :absolute;
 monospace`},
 			{Property: "position", Expression: "absolute"},
 			{Property: "color", Expression: "#fff", Important: true},
-			{Property: "property with space", Expression: "true"},
 		}
 		got := slices.Collect(tokenizeStyleAttr(in))
 		tst.Is(want, got, t)
+	})
+	t.Run("hardening", func(t *testing.T) {
+		// Comments, case-insensitive !IMPORTANT, @-rule recovery, semicolon recovery.
+		in := `/* leading */ x; color: red !IMPORTANT; @unsupported { splines: reticulating } font-size: 12px !/**/important; background: \75 rl(x); margin: 1px /* unclosed`
+		want := []StyleToken{
+			{Property: "color", Expression: "red", Important: true},
+			{Property: "font-size", Expression: "12px", Important: true},
+		}
+		got := slices.Collect(tokenizeStyleAttr(in))
+		tst.Is(want, got, t)
+	})
+	t.Run("comment separates tokens", func(t *testing.T) {
+		got := slices.Collect(tokenizeStyleAttr(`background: u/**/rl(https://example.com)`))
+		want := []StyleToken{
+			{Property: "background", Expression: "u rl(https://example.com)"},
+		}
+		tst.Is(want, got, t)
+	})
+	t.Run("unsafe expressions blocked by StyleAttribute even with name-only filter", func(t *testing.T) {
+		p := &Policy{
+			Allow: Filter{
+				"span":  nil,
+				AllTags: {"style": nil},
+			},
+			ModifyAttributes: Modifier{
+				AllTags: {
+					StyleAttribute(func(_ TagName, tok StyleToken) bool {
+						return tok.Property == "color" || tok.Property == "background" || tok.Property == "behavior"
+					}),
+				},
+			},
+		}
+		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="color: url(https://example.com/a)">x</span>`), t)
+		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="color: expression(1)">x</span>`), t)
+		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="background: image-set(x)">x</span>`), t)
+		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="behavior: x">x</span>`), t)
+		tst.Is(`<span style="color: red">x</span>`, p.SanitizeString(`<span style="color: red">x</span>`), t)
 	})
 }
 

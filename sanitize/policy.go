@@ -276,15 +276,19 @@ func (p *Policy) filterAttributes(n *html.Node, uris URIs, tagName string, globA
 			return false
 		}
 
-		for _, allow := range []map[AttributeName]AttributeFilter{
-			allowAttrs,
-			mustAttrs,
-			globAllow,
-		} {
-			flt, ok := allow[key]
-			if ok && (flt == nil || flt(attr.Val)) {
-				return true
+		aFlt, inAllow := allowAttrs[key]
+		mFlt, inMust := mustAttrs[key]
+		if inAllow || inMust {
+			if inAllow && aFlt != nil && !aFlt(attr.Val) {
+				return false
 			}
+			if inMust && mFlt != nil && !mFlt(attr.Val) {
+				return false
+			}
+			return true
+		}
+		if gFlt, inGlob := globAllow[key]; inGlob {
+			return gFlt == nil || gFlt(attr.Val)
 		}
 		return false
 	})
@@ -301,12 +305,22 @@ func getKey(attr html.Attribute) string {
 // Relax relaxes the filter so that everything that would be matched by either
 // filters is now matched.
 func (f *Filter) Relax(other Filter) {
+	if f == nil {
+		return
+	}
 	if (*f) == nil && other != nil {
 		(*f) = Filter{}
 	}
 	for tag, otherAttributeMap := range other {
 		pAttributeMap, ok := (*f)[tag]
 		if !ok {
+			(*f)[tag] = maps.Clone(otherAttributeMap)
+			continue
+		}
+		if len(otherAttributeMap) == 0 {
+			continue
+		}
+		if pAttributeMap == nil {
 			(*f)[tag] = maps.Clone(otherAttributeMap)
 			continue
 		}
@@ -334,37 +348,43 @@ func orAttrMaps(this, other map[AttributeName]AttributeFilter) {
 // Restrict restricts the filter so that only things that would be matched by both
 // filters are now matched.
 func (f *Filter) Restrict(other Filter) {
-	if f == nil {
+	if f == nil || *f == nil {
 		return
 	}
 
-	for tag, otherAttributeMap := range other {
-		pAttributeMap, ok := (*f)[tag]
+	for tag, pAttributeMap := range *f {
+		otherAttributeMap, ok := other[tag]
 		if !ok {
+			delete(*f, tag)
+			continue
+		}
+		if len(pAttributeMap) == 0 {
+			continue
+		}
+		if len(otherAttributeMap) == 0 {
+			(*f)[tag] = nil
 			continue
 		}
 		andAttrMaps(pAttributeMap, otherAttributeMap)
 	}
-	for tag := range *f {
-		_, ok := other[tag]
-		if ok {
-			continue
-		}
-		delete((*f), tag)
-	}
 }
 
 func andAttrMaps(this, other map[AttributeName]AttributeFilter) {
-	for otherAttrName, otherFilter := range other {
-		pFilter, ok := this[otherAttrName]
-		if !ok || otherFilter == nil {
+	for attrName, pFilter := range this {
+		otherFilter, ok := other[attrName]
+		if !ok {
+			delete(this, attrName)
+			continue
+		}
+		if otherFilter == nil {
 			continue
 		}
 		if pFilter == nil {
-			this[otherAttrName] = otherFilter
+			this[attrName] = otherFilter
+			continue
 		}
 		// Both are not nil, AND them.
-		this[otherAttrName] = func(attrValue string) (keep bool) {
+		this[attrName] = func(attrValue string) (keep bool) {
 			return pFilter(attrValue) && otherFilter(attrValue)
 		}
 	}
@@ -372,6 +392,9 @@ func andAttrMaps(this, other map[AttributeName]AttributeFilter) {
 
 // Add inserts all the provided modifiers so that all are applied.
 func (m *Modifier) Add(other Modifier) {
+	if m == nil {
+		return
+	}
 	if (*m) == nil && other != nil {
 		(*m) = Modifier{}
 	}

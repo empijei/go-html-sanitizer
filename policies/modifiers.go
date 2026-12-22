@@ -128,11 +128,11 @@ func AddAttributeTarget(p *sanitize.Policy) {
 		if href == nil {
 			return
 		}
-		u, err := url.Parse(href.Val)
+		u, err := url.Parse(strings.TrimSpace(href.Val))
 		if err != nil {
 			return
 		}
-		if !u.IsAbs() {
+		if !u.IsAbs() && u.Host == "" {
 			return
 		}
 		if target == nil {
@@ -258,3 +258,90 @@ func relAttrFilter(p *sanitize.Policy, tag sanitize.TagName) sanitize.AttributeF
 }
 
 var relAddPool = mpool.New[string, struct{}]()
+
+// DefaultIDPrefix is the default prefix used by [PrefixIDs] to isolate
+// user-supplied element IDs and prevent DOM clobbering.
+const DefaultIDPrefix = "user-content-"
+
+// PrefixIDs adds a prefix to user-supplied id attributes (as well as
+// corresponding map.name, img/input/object usemap, and td/th headers references)
+// to prevent DOM clobbering of window/document properties and host page IDs.
+//
+// Passing an empty prefix uses [DefaultIDPrefix]. The transformation is
+// idempotent: values that already start with the prefix are not double-prefixed.
+func PrefixIDs(p *sanitize.Policy, prefix string) {
+	if prefix == "" {
+		prefix = DefaultIDPrefix
+	}
+	prefixVal := func(v string) string {
+		if v == "" || strings.HasPrefix(v, prefix) {
+			return v
+		}
+		return prefix + v
+	}
+
+	prefixID := func(_ string, attrs *[]html.Attribute) {
+		for i := range *attrs {
+			a := &(*attrs)[i]
+			if a.Namespace != "" || a.Key != "id" {
+				continue
+			}
+			a.Val = prefixVal(a.Val)
+			break
+		}
+	}
+
+	prefixMapName := func(_ string, attrs *[]html.Attribute) {
+		for i := range *attrs {
+			a := &(*attrs)[i]
+			if a.Namespace != "" || a.Key != "name" {
+				continue
+			}
+			a.Val = prefixVal(a.Val)
+			break
+		}
+	}
+
+	prefixUseMap := func(_ string, attrs *[]html.Attribute) {
+		for i := range *attrs {
+			a := &(*attrs)[i]
+			if a.Namespace != "" || a.Key != "usemap" {
+				continue
+			}
+			if rest, ok := strings.CutPrefix(a.Val, "#"); ok && rest != "" {
+				a.Val = "#" + prefixVal(rest)
+			}
+			break
+		}
+	}
+
+	prefixHeaders := func(_ string, attrs *[]html.Attribute) {
+		for i := range *attrs {
+			a := &(*attrs)[i]
+			if a.Namespace != "" || a.Key != "headers" {
+				continue
+			}
+			var sb strings.Builder
+			for tok := range strings.FieldsSeq(a.Val) {
+				if sb.Len() > 0 {
+					sb.WriteByte(' ')
+				}
+				sb.WriteString(prefixVal(tok))
+			}
+			if sb.Len() > 0 {
+				a.Val = sb.String()
+			}
+			break
+		}
+	}
+
+	p.ModifyAttributes.Add(sanitize.Modifier{
+		sanitize.AllTags: {prefixID},
+		"map":            {prefixMapName},
+		"img":            {prefixUseMap},
+		"input":          {prefixUseMap},
+		"object":         {prefixUseMap},
+		"td":             {prefixHeaders},
+		"th":             {prefixHeaders},
+	})
+}

@@ -61,7 +61,7 @@ func TestUGC(t *testing.T) {
 	tst.Go(t)
 	ugcp := policies.UserGeneratedContent()
 	got := ugcp.SanitizeString(inMisc)
-	want := `<div id="main-content">
+	want := `<div id="user-content-main-content">
 <b>This is safe bold text</b><br/>
 <img src="https://example.com/valid-image.jpg" alt="A standard 10 cm x 10 cm image" crossorigin="anonymous"/>
 <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUA
@@ -190,6 +190,47 @@ func TestUGCCriticalRegressions(t *testing.T) {
 	t.Run("svg void element with children does not wipe document", func(t *testing.T) {
 		got := ugcp.SanitizeString(`<p>before</p><svg><br>x</br></svg><p>after</p>`)
 		tst.Is(`<p>before</p><p>after</p>`, got, t)
+	})
+}
+
+func TestUGCHighRegressions(t *testing.T) {
+	tst.Go(t)
+	ugcp := policies.UserGeneratedContent()
+
+	t.Run("protocol-relative and whitespace-padded URLs rejected", func(t *testing.T) {
+		tst.Is(`link`, ugcp.SanitizeString(`<a href="//example.com/path">link</a>`), t)
+		tst.Is(`link`, ugcp.SanitizeString(`<a href="///example.com/path">link</a>`), t)
+		tst.Is(`link`, ugcp.SanitizeString(`<a href="  https://example.com/path  ">link</a>`), t)
+		tst.Is(`link`, ugcp.SanitizeString(`<a href="&#9;https://example.com/path">link</a>`), t)
+		tst.Is(``, ugcp.SanitizeString(`<img src="//example.com/img.png">`), t)
+		tst.Is(`<a href="/local/path" rel="nofollow noreferrer ugc">ok</a>`, ugcp.SanitizeString(`<a href="/local/path">ok</a>`), t)
+	})
+
+	t.Run("DOM clobbering IDs and map names are prefixed idempotently", func(t *testing.T) {
+		in := `<a id="location" href="https://example.com">x</a><map name="cookie"><area href="https://example.com" shape="default"></map><img src="https://example.com/a.png" usemap="#cookie"><table><tbody><tr><th id="h1">H</th><td headers="h1">D</td></tr></tbody></table>`
+		first := ugcp.SanitizeString(in)
+		want := `<a id="user-content-location" href="https://example.com" rel="nofollow noreferrer ugc" target="_blank">x</a><map name="user-content-cookie"><area href="https://example.com" shape="default" rel="nofollow noreferrer ugc" target="_blank"/></map><img src="https://example.com/a.png" usemap="#user-content-cookie" crossorigin="anonymous"/><table><tbody><tr><th id="user-content-h1">H</th><td headers="user-content-h1">D</td></tr></tbody></table>`
+		tst.Is(want, first, t)
+		// Second pass must be idempotent (no double prefix).
+		tst.Is(want, ugcp.SanitizeString(first), t)
+	})
+
+	t.Run("UserGeneratedContent policies do not share mutable inner maps", func(t *testing.T) {
+		p1 := policies.UserGeneratedContent()
+		p2 := policies.UserGeneratedContent()
+
+		// Mutate p1's global and image attribute maps aggressively.
+		p1.Allow.Relax(sanitize.Filter{
+			sanitize.AllTags: {"data-custom": nil},
+			"img":            {"data-img": nil},
+		})
+		p1.Allow.Restrict(sanitize.Filter{
+			"p": nil,
+		})
+
+		// p2 must remain completely unaffected.
+		got := p2.SanitizeString(`<p data-custom="x">hi</p><img src="https://example.com/a.png" data-img="y">`)
+		tst.Is(`<p>hi</p><img src="https://example.com/a.png" crossorigin="anonymous"/>`, got, t)
 	})
 }
 

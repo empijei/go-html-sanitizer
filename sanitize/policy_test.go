@@ -388,4 +388,85 @@ func TestPolicy_Restrict(t *testing.T) {
 		tst.Is(`<span class="text-red">red</span>`, p1.SanitizeString(`<span class="text-red">red</span>`), t)
 		tst.Is(`<span>text-blue</span>`, p1.SanitizeString(`<span class="text-blue">text-blue</span>`), t)
 	})
+
+	t.Run("drops attributes absent from other filter", func(t *testing.T) {
+		p1 := &sanitize.Policy{
+			Allow: sanitize.Filter{
+				"a": {"href": nil, "title": nil, "rel": nil},
+			},
+			URIs: policies.NewURIs(),
+		}
+		p2 := &sanitize.Policy{
+			Allow: sanitize.Filter{
+				"a": {"href": nil},
+			},
+		}
+		p1.Allow.Restrict(p2.Allow)
+		got := p1.SanitizeString(`<a href="https://example.com" title="drop" rel="nofollow">link</a>`)
+		tst.Is(`<a href="https://example.com">link</a>`, got, t)
+
+		// Restricting against nil attribute map strips all attributes on that tag.
+		p1.Allow.Restrict(sanitize.Filter{"a": nil})
+		got = p1.SanitizeString(`<a href="https://example.com">link</a>`)
+		tst.Is(`<a>link</a>`, got, t)
+	})
+
+	t.Run("nil filter restricted by non-nil filter does not panic", func(t *testing.T) {
+		p1 := &sanitize.Policy{
+			Allow: sanitize.Filter{
+				"span": {"class": nil},
+			},
+		}
+		p2 := &sanitize.Policy{
+			Allow: sanitize.Filter{
+				"span": {"class": func(v string) bool { return v == "ok" }},
+			},
+		}
+		p1.Allow.Restrict(p2.Allow)
+		tst.Is(`<span class="ok">x</span>`, p1.SanitizeString(`<span class="ok">x</span>`), t)
+		tst.Is(`<span>x</span>`, p1.SanitizeString(`<span class="bad">x</span>`), t)
+	})
+}
+
+func TestPolicy_RelaxNilTagMap(t *testing.T) {
+	tst.Go(t)
+	p := &sanitize.Policy{
+		Allow: sanitize.Filter{
+			"div": nil,
+		},
+	}
+	p.Allow.Relax(sanitize.Filter{
+		"div": {"class": func(v string) bool { return v == "card" }},
+	})
+	tst.Is(`<div class="card">ok</div>`, p.SanitizeString(`<div class="card">ok</div>`), t)
+	tst.Is(`<div>no</div>`, p.SanitizeString(`<div class="other">no</div>`), t)
+}
+
+func TestPolicy_FilterPrecedence(t *testing.T) {
+	tst.Go(t)
+
+	t.Run("Allow filter not bypassed by nil Must filter", func(t *testing.T) {
+		p := &sanitize.Policy{
+			Allow: sanitize.Filter{
+				"a": {"href": func(v string) bool { return strings.HasPrefix(v, "https://allowed.example/") }},
+			},
+			Must: sanitize.Filter{
+				"a": {"href": nil},
+			},
+			URIs: policies.NewURIs(),
+		}
+		tst.Is(`<a href="https://allowed.example/ok">ok</a>`, p.SanitizeString(`<a href="https://allowed.example/ok">ok</a>`), t)
+		tst.Is(`no`, p.SanitizeString(`<a href="https://other.example/no">no</a>`), t)
+	})
+
+	t.Run("tag-specific Allow filter not bypassed by AllTags", func(t *testing.T) {
+		p := &sanitize.Policy{
+			Allow: sanitize.Filter{
+				"a":              {"title": func(v string) bool { return v == "safe" }},
+				sanitize.AllTags: {"title": nil},
+			},
+		}
+		tst.Is(`<a title="safe">ok</a>`, p.SanitizeString(`<a title="safe">ok</a>`), t)
+		tst.Is(`<a>no</a>`, p.SanitizeString(`<a title="other">no</a>`), t)
+	})
 }
