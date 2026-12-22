@@ -3,6 +3,8 @@ package sanitize
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"slices"
@@ -104,20 +106,45 @@ func (p *Policy) Sanitize(dst io.Writer, src io.Reader) error {
 	return p.SanitizeInspect(dst, src, nopErrSink)
 }
 
+type errReader struct {
+	r   io.Reader
+	err error
+}
+
+func (e *errReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && e.err == nil {
+		e.err = err
+	}
+	return n, err
+}
+
 // SanitizeInspect is like Sanitize, but allows to pass an inspect function that
 // collects potential sanitizer errors when they happen.
-func (p *Policy) SanitizeInspect(dst io.Writer, src io.Reader, errSink func(msg string, err error)) error {
+func (p *Policy) SanitizeInspect(dst io.Writer, src io.Reader, errSink func(msg string, err error)) (retErr error) {
+	if errSink == nil {
+		errSink = nopErrSink
+	}
 	defer func() {
-		/*
-			FIXME: put this back once we are done fuzzing
-				if p := recover(); p != nil {
-					errSink("panic in sanitize", fmt.Errorf("recovered panic: %v", p))
-				}
-		*/
+		if r := recover(); r != nil {
+			errSink("panic in sanitize", fmt.Errorf("recovered panic: %v", r))
+			retErr = nil
+		}
 	}()
-	fr, err := parseInBody(src)
+	if p == nil {
+		errSink("sanitize", errors.New("nil policy"))
+		return nil
+	}
+	if src == nil {
+		return nil
+	}
+	er := &errReader{r: src}
+	fr, err := parseInBody(er)
 	if err != nil {
 		errSink("parse", err)
+		if er.err != nil {
+			return er.err
+		}
 		return nil
 	}
 	if err := p.sanitizeDOM(fr); err != nil {
@@ -230,11 +257,17 @@ func (*Policy) checkMust(mustAttrs map[AttributeName]AttributeFilter, n *html.No
 
 func (p *Policy) applyModifiers(globModif []AttributeModifier, tagName string, n *html.Node) {
 	for _, mod := range globModif {
+		if mod == nil {
+			continue
+		}
 		mod(tagName, &n.Attr)
 	}
 	mods, ok := p.ModifyAttributes[tagName]
 	if ok {
 		for _, mod := range mods {
+			if mod == nil {
+				continue
+			}
 			mod(tagName, &n.Attr)
 		}
 	}

@@ -109,11 +109,16 @@ func Repeat(from, to uint, s Step) Step {
 			var rem string
 			rem, ok = s(remainder)
 			if ok {
+				if rem == remainder {
+					// Zero-progress match: repeating s on the unchanged remainder
+					// would match identically until to, so stop immediately.
+					return remainder, to >= from
+				}
 				remainder = rem
 				continue
 			}
 			return remainder, i >= from
 		}
-		return remainder, true
+		return remainder, to >= from
 	}
 }

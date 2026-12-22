@@ -41,6 +41,11 @@ func TestASCIISet_Negate(t *testing.T) {
 	as = as.Negate()
 	check(t, as.Step(), "121", false)
 	check(t, as.Step(), "abc", true)
+	// Invalid UTF-8 bytes must not be truncated to 0xfd and matched.
+	check(t, as.Step(), "\xff", false)
+	check(t, as.Step(), "\x80", false)
+	check(t, as.StepBetween(1, 3), "\xff", false)
+	check(t, match.ASCIISetFrom(0xfd).Step(), "\xff", false)
 }
 
 // TODO: GEMINI:

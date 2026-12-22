@@ -1,6 +1,7 @@
 package match_test
 
 import (
+	"math"
 	"testing"
 
 	"github.com/empijei/go-html-sanitizer/match"
@@ -206,6 +207,20 @@ func TestRunesNot(t *testing.T) {
 	check(t, m, "ábcd", true)
 	check(t, m, "bécd", false)
 	check(t, m, "bacd", false)
+}
+
+func TestEdgeCases(t *testing.T) {
+	tst.Go(t)
+	// Trie containing utf8.RuneError must terminate instead of recursing infinitely.
+	w := match.Words("\uFFFD", "ok")
+	check(t, w, "ok", true)
+	check(t, w, "\uFFFD", true)
+	check(t, w, "no", false)
+
+	// Repeat with zero-progress step must terminate immediately.
+	r := match.Repeat(0, math.MaxInt32, match.OptSpace())
+	check(t, r, "", true)
+	check(t, r, "   ", true)
 }
 
 // TODO Add tests to cover CombineEager

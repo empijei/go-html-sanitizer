@@ -5,9 +5,41 @@ import (
 	"strings"
 
 	"github.com/empijei/go-html-sanitizer/internal/mpool"
+	"github.com/empijei/go-html-sanitizer/match"
+	"github.com/empijei/go-html-sanitizer/match/attr"
 	"github.com/empijei/go-html-sanitizer/sanitize"
 	"golang.org/x/net/html"
 )
+
+// ensureAttrAllowed ensures that if tag is already enabled in p.Allow (or p.Must),
+// the attribute is allowed so that filterAttributes will not silently strip an
+// attribute injected by a security-enforcing modifier.
+func ensureAttrAllowed(p *sanitize.Policy, tag sanitize.TagName, attrName sanitize.AttributeName, flt sanitize.AttributeFilter) {
+	if p == nil {
+		return
+	}
+	_, inAllow := p.Allow[tag]
+	_, inMust := p.Must[tag]
+	if !inAllow && !inMust {
+		return
+	}
+	if _, ok := p.Allow[tag][attrName]; ok {
+		return
+	}
+	if _, ok := p.Must[tag][attrName]; ok {
+		return
+	}
+	if _, ok := p.Allow[sanitize.AllTags][attrName]; ok {
+		return
+	}
+	if p.Allow == nil {
+		p.Allow = sanitize.Filter{}
+	}
+	if p.Allow[tag] == nil {
+		p.Allow[tag] = map[sanitize.AttributeName]sanitize.AttributeFilter{}
+	}
+	p.Allow[tag][attrName] = flt
+}
 
 // SandboxValue is a value for the iframe.sandbox attribute.
 type SandboxValue string
@@ -44,6 +76,14 @@ const (
 )
 
 // AddIFrameSandbox forces the sandbox value on iframes to match the specified allowlist.
+//
+// If "iframe" is already allowed in p.Allow (or p.Must) without an explicit
+// "sandbox" attribute rule, this helper also allows "sandbox" matching the
+// configured allowlist so the attribute is not silently stripped during filtering.
+//
+// Security warning: never combine [SandboxAllowScripts] and [SandboxAllowSameOrigin]
+// on untrusted or same-origin iframes, as the framed document can remove its own
+// sandbox attribute and escape sandboxing.
 func AddIFrameSandbox(p *sanitize.Policy, allow ...SandboxValue) {
 	var sb strings.Builder
 	for i, v := range allow {
@@ -77,6 +117,7 @@ func AddIFrameSandbox(p *sanitize.Policy, allow ...SandboxValue) {
 		p.ModifyAttributes = map[sanitize.TagName][]sanitize.AttributeModifier{}
 	}
 	p.ModifyAttributes["iframe"] = append(p.ModifyAttributes["iframe"], applySandbox)
+	ensureAttrAllowed(p, "iframe", "sandbox", match.Exact(sbx).Matcher())
 }
 
 // AddAttributeCrossOrigin adds the crossorigin=anonymous attribute to tags that support it.
@@ -104,6 +145,9 @@ func AddAttributeCrossOrigin(p *sanitize.Policy) {
 		"audio": {add}, "img": {add}, "link": {add}, "script": {add}, "video": {add},
 	}
 	p.ModifyAttributes.Add(addCrossOriginMap)
+	for tag := range addCrossOriginMap {
+		ensureAttrAllowed(p, tag, "crossorigin", anon)
+	}
 }
 
 // AddAttributeTarget adds the target=_blank attribute to tags that support it.
@@ -145,6 +189,9 @@ func AddAttributeTarget(p *sanitize.Policy) {
 		"a": {add}, "area": {add}, "link": {add},
 	}
 	p.ModifyAttributes.Add(addTargetMap)
+	for tag := range addTargetMap {
+		ensureAttrAllowed(p, tag, "target", blank)
+	}
 }
 
 var defaultRels = []string{"nofollow", "noreferrer", "ugc"}
@@ -242,6 +289,13 @@ func AddAttributeRel(p *sanitize.Policy, vals ...string) {
 		"a": {add}, "area": {add}, "base": {add}, "link": {add},
 	}
 	p.ModifyAttributes.Add(addRelMap)
+	relFlt := attr.Rel
+	if !relFlt(prebuilt) {
+		relFlt = match.Exact(prebuilt).Matcher()
+	}
+	for tag := range addRelMap {
+		ensureAttrAllowed(p, tag, "rel", relFlt)
+	}
 }
 
 func relAttrFilter(p *sanitize.Policy, tag sanitize.TagName) sanitize.AttributeFilter {

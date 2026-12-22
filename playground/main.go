@@ -35,6 +35,8 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = io.WriteString(w, indexHTML)
 	})
 	p := policies.UserGeneratedContent()
@@ -51,7 +53,20 @@ func main() {
 
 		return resp, nil
 	})
+	const maxRequestBytes = 1 << 20 // 1 MiB
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
+		mux.ServeHTTP(w, r)
+	})
 	addr := "localhost:8042"
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 	fmt.Println("Listening on http://" + addr)
-	_ = http.ListenAndServe(addr, mux) //nolint: gosec // only used for local testing.
+	_ = srv.ListenAndServe()
 }

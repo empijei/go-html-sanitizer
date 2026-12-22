@@ -223,7 +223,10 @@ This library is designed to protect against Cross-Site Scripting (XSS) and other
 1.  **DOM-based Parsing**: It uses `golang.org/x/net/html` to parse HTML into a DOM tree. This eliminates "mutation XSS" (mXSS) caused by differences between how a sanitizer and a browser parse HTML or content injection due to unbalanced tags.
 2.  **Strict Allowlisting**: By default, everything is forbidden. You must explicitly allow tags and attributes.
 3.  **URI Validation**: It provides helpers to ensure `href`, `src`, and other URI-containing attributes use safe protocols (e.g., forbidding `javascript:` or `http:`).
-4.  **Attribute Normalization**: It removes duplicated attributes and can automatically add security-hardening attributes like `rel="noopener"`.
+4.  **Attribute Normalization**: It removes duplicated attributes, prefixes user-supplied IDs (`user-content-`) in `UserGeneratedContent()` to prevent DOM clobbering, and can automatically add security-hardening attributes like `rel="nofollow noreferrer ugc"`.
+5.  **Namespace Isolation**: Foreign-content subtrees (`<svg>`, `<math>`) are dropped rather than promoted into the HTML namespace.
+
+**Embedding Context**: Sanitization always parses inputs as an HTML fragment in a `<body>` context. The sanitized output is only safe to embed directly as HTML children inside a standard `<body>` flow container (such as `<div>` or `<span>`). Do **not** embed sanitized output inside HTML attributes, `<svg>`, `<math>`, `<table>`, `<select>`, `<script>`, `<style>`, `<textarea>`, `<title>`, or `<noscript>` elements.
 
 **Note**: This library does not protect against Denial of Service (DoS) attacks via extremely large inputs. You should always limit the size of the input you pass to the sanitizer.
 

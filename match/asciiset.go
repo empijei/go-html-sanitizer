@@ -1,5 +1,7 @@
 package match
 
+import "unicode/utf8"
+
 // ASCIISet is a set of ASCII characters.
 type ASCIISet [256]bool
 
@@ -36,7 +38,7 @@ var asciiNumbers = func() *ASCIISet {
 
 // ASCIISetLettersAndNumbers is the set of ASCII letters and numbers.
 func ASCIISetLettersAndNumbers() *ASCIISet {
-	ret := *asciiLettersAndNumbers()
+	ret := *asciiLettersAndNumbers
 	return &ret
 }
 
@@ -44,7 +46,7 @@ var asciiLettersAndNumbers = func() *ASCIISet {
 	l := ASCIISetLetters()
 	l.Union(ASCIISetNumbers())
 	return l
-}
+}()
 
 // ASCIISetWhiteSpace is the set of ASCII whitespace characters.
 func ASCIISetWhiteSpace() *ASCIISet {
@@ -97,7 +99,7 @@ func (a *ASCIISet) Step() Step {
 	return func(s string) (rem string, ok bool) {
 		for {
 			size, r := peek(s)
-			if size != 1 || !a.Has(byte(r)) { //nolint: gosec // Checked.
+			if size != 1 || r >= utf8.RuneSelf || !a.Has(byte(r)) { //nolint: gosec // Bounded by RuneSelf.
 				break
 			}
 			ok = true
@@ -112,7 +114,7 @@ func (a *ASCIISet) StepBetween(from, to int) Step {
 	return func(s string) (rem string, ok bool) {
 		for i := range to {
 			size, r := peek(s)
-			if size != 1 || !a.Has(byte(r)) { //nolint: gosec // Checked in the same condition.
+			if size != 1 || r >= utf8.RuneSelf || !a.Has(byte(r)) { //nolint: gosec // Bounded by RuneSelf.
 				return s, i >= from
 			}
 			s = s[size:]

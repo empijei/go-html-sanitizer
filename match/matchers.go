@@ -69,7 +69,7 @@ func IntegerBetween(low, high int64) Step {
 	}
 }
 
-func readFloat(s string) (float, rem string, ok bool) {
+var floatStep = func() Step {
 	/*
 		float = sign { digit } [ "." { digit } ] [ ("e"|"E") [ sign ] { digit } ]
 		sign  = '+' | '-'
@@ -79,11 +79,14 @@ func readFloat(s string) (float, rem string, ok bool) {
 	digit := ASCIISetNumbers().Step()
 	dot := Exact(".")
 	exp := Words("e", "E")
-	m := Combine(sign, digit,
+	return Combine(sign, digit,
 		Opt(Combine(dot, digit)),
 		Opt(Combine(exp, sign, digit)),
 	)
-	rem, ok = m(s)
+}()
+
+func readFloat(s string) (float, rem string, ok bool) {
+	rem, ok = floatStep(s)
 	if !ok {
 		return "", s, false
 	}

@@ -2,8 +2,7 @@
 
 <head>
   <script type="module">
-    import { LitElement, html, css } from 'https://esm.run/lit';
-    import { unsafeHTML } from 'https://esm.run/lit/directives/unsafe-html.js';
+    import { LitElement, html, css } from 'https://esm.run/lit@3.2.1';
 
     class MultiSanitizer extends LitElement {
       static styles = css`
@@ -97,6 +96,8 @@
         .preview {
           border-top: 1px solid var(--border-preview);
           background: var(--bg-panel);
+          width: 100%;
+          height: 100%;
         }
       `;
 
@@ -175,11 +176,11 @@
             <div class="split-col">
               <div class="panel">
                 <div class="label">DOM-Based: Preview</div>
-                <div class="preview">${unsafeHTML(this.domSanitized)}</div>
+                <iframe class="preview" sandbox="" .srcdoc="${this.domSanitized}"></iframe>
               </div>
               <div class="panel">
                 <div class="label">Token-Based: Preview</div>
-                <div class="preview">${unsafeHTML(this.tokSanitized)}</div>
+                <iframe class="preview" sandbox="" .srcdoc="${this.tokSanitized}"></iframe>
               </div>
             </div>
           </div>

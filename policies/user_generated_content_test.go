@@ -232,6 +232,27 @@ func TestUGCHighRegressions(t *testing.T) {
 		got := p2.SanitizeString(`<p data-custom="x">hi</p><img src="https://example.com/a.png" data-img="y">`)
 		tst.Is(`<p>hi</p><img src="https://example.com/a.png" crossorigin="anonymous"/>`, got, t)
 	})
+
+	t.Run("modifier helpers auto-allow enforced attributes", func(t *testing.T) {
+		p := &sanitize.Policy{
+			Allow: sanitize.Filter{
+				"iframe": {"src": nil, "srcdoc": nil},
+				"video":  {"src": nil},
+			},
+			URIs: policies.NewURIs(),
+		}
+		// Notice "sandbox" and "crossorigin" were not manually added to Allow.
+		policies.AddIFrameSandbox(p, policies.SandboxAllowForms)
+		policies.AddAttributeCrossOrigin(p)
+
+		got := p.SanitizeString(`<iframe src="https://example.com" srcdoc="<b>x</b>"></iframe><video src="https://example.com/v.mp4"></video>`)
+		tst.Is(`<iframe src="https://example.com" sandbox="allow-forms"></iframe><video src="https://example.com/v.mp4" crossorigin="anonymous"></video>`, got, t)
+	})
+
+	t.Run("meter accepts decimal floats and rejects unicode numerals", func(t *testing.T) {
+		tst.Is(`<meter value="0.5"></meter>`, ugcp.SanitizeString(`<meter value="0.5"></meter>`), t)
+		tst.Is(`<meter></meter>`, ugcp.SanitizeString(`<meter value="Ⅻ"></meter>`), t)
+	})
 }
 
 func BenchmarkUGC_Sanitize(b *testing.B) {

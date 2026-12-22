@@ -13,7 +13,7 @@ import (
 )
 
 var (
-	double  = match.Numbers().Matcher()
+	double  = match.Float().Matcher()
 	integer = match.Integer().Matcher()
 	anon    = match.Exact("anonymous").Matcher()
 	blank   = match.Exact("_blank").Matcher()

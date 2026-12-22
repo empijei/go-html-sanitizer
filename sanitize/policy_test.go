@@ -1,6 +1,8 @@
 package sanitize_test
 
 import (
+	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
@@ -468,5 +470,69 @@ func TestPolicy_FilterPrecedence(t *testing.T) {
 		}
 		tst.Is(`<a title="safe">ok</a>`, p.SanitizeString(`<a title="safe">ok</a>`), t)
 		tst.Is(`<a>no</a>`, p.SanitizeString(`<a title="other">no</a>`), t)
+	})
+}
+
+type failingReader struct{ err error }
+
+func (f failingReader) Read([]byte) (int, error) { return 0, f.err }
+
+func TestPolicy_ErrorAndPanicHandling(t *testing.T) {
+	tst.Go(t)
+
+	t.Run("recovers panic from custom modifier", func(t *testing.T) {
+		p := &sanitize.Policy{
+			Allow: sanitize.Filter{"b": nil},
+			ModifyAttributes: sanitize.Modifier{
+				"b": {func(string, *[]html.Attribute) { panic("boom") }},
+			},
+		}
+		var gotMsg string
+		var gotErr error
+		var out bytes.Buffer
+		err := p.SanitizeInspect(&out, strings.NewReader(`<b>hi</b>`), func(msg string, e error) {
+			gotMsg = msg
+			gotErr = e
+		})
+		tst.No(err, t)
+		tst.Is("", out.String(), t)
+		tst.Is("panic in sanitize", gotMsg, t)
+		tst.Be(gotErr != nil, t)
+	})
+
+	t.Run("nil policy, nil errSink, nil src, nil modifier do not panic", func(t *testing.T) {
+		var nilP *sanitize.Policy
+		tst.Is("", nilP.SanitizeString("<b>hi</b>"), t)
+
+		p := &sanitize.Policy{
+			Allow: sanitize.Filter{"b": nil},
+			ModifyAttributes: sanitize.Modifier{
+				"b": {nil},
+			},
+		}
+		var out bytes.Buffer
+		tst.No(p.SanitizeInspect(&out, nil, nil), t)
+		tst.Is("", out.String(), t)
+		tst.No(p.SanitizeInspect(&out, strings.NewReader("<b>hi</b>"), nil), t)
+		tst.Is("<b>hi</b>", out.String(), t)
+	})
+
+	t.Run("propagates src I/O errors", func(t *testing.T) {
+		p := &sanitize.Policy{}
+		ioErr := errors.New("read failed")
+		var out bytes.Buffer
+		err := p.Sanitize(&out, failingReader{err: ioErr})
+		tst.Be(errors.Is(err, ioErr), t)
+		tst.Is("", out.String(), t)
+	})
+
+	t.Run("default URIs policy blocks iframe srcdoc", func(t *testing.T) {
+		p := &sanitize.Policy{
+			Allow: sanitize.Filter{
+				"iframe": {"src": nil, "srcdoc": nil},
+			},
+		}
+		got := p.SanitizeString(`<iframe src="https://example.com" srcdoc="<b>x</b>"></iframe>`)
+		tst.Is(`<iframe></iframe>`, got, t)
 	})
 }

@@ -32,7 +32,7 @@ func (t *trie) insert(w string) {
 }
 
 func (t *trie) match(s string, start int) (advance int, ok bool) {
-	if s == "" {
+	if start >= len(s) {
 		return start, t.final
 	}
 	size, r := peek(s[start:])

@@ -88,8 +88,8 @@ var (
 	ListType = match.WordsToLower("circle", "disc", "square", "a", "A", "i", "I", "1").Matcher()
 	// ImgAlign matches image alignment values (e.g., "left", "right", "top").
 	ImgAlign = match.WordsToLower("left", "right", "top", "texttop", "middle", "absmiddle", "baseline", "bottom", "absbottom").Matcher()
-	// NumberOrPercent matches numeric values or percentages (e.g., "10", "100%").
-	NumberOrPercent = match.CombineEager(match.Integer(), match.Exact("%")).Matcher()
+	// NumberOrPercent matches non-negative numeric values or percentages (e.g., "10", "100%").
+	NumberOrPercent = match.CombineEager(match.IntegerBetween(0, 100000), match.Exact("%")).Matcher()
 	// CellAlign matches table cell horizontal alignment values (e.g., "center", "justify", "left", "right", "char").
 	CellAlign = match.WordsToLower("center", "justify", "left", "right", "char").Matcher()
 	// CellVerticalAlign matches table cell vertical alignment values (e.g., "baseline", "bottom", "middle", "top").

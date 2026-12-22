@@ -1,6 +1,7 @@
 package policies
 
 import (
+	"encoding/base64"
 	"math"
 	"net/url"
 	"strings"
@@ -30,13 +31,18 @@ func NewURIs() *URIs {
 
 // Validator implements [sanitize.URIs].
 func (u *URIs) Validator(tag sanitize.TagName, attr sanitize.AttributeName) (validator sanitize.AttributeFilter, applies bool) {
+	if attr == "xlink:href" {
+		return func(raw string) bool { return u.validForType(raw, uriExternal) }, true
+	}
 	v, ok := uriTypes[tag][attr]
 	if !ok {
 		return nil, false
 	}
 	switch v {
-	case uriExternal, uriResource:
-		return u.valid, true
+	case uriBlocked:
+		return func(string) bool { return false }, true
+	case uriExternal, uriResource, uriImageResource:
+		return func(raw string) bool { return u.validForType(raw, v) }, true
 	case uriResourceSet:
 		return u.validSet, true
 	}
@@ -45,6 +51,10 @@ func (u *URIs) Validator(tag sanitize.TagName, attr sanitize.AttributeName) (val
 }
 
 func (u *URIs) valid(rawurl string) bool {
+	return u.validForType(rawurl, uriImageResource)
+}
+
+func (u *URIs) validForType(rawurl string, kind uriType) bool {
 	if rawurl == "" {
 		return false
 	}
@@ -74,6 +84,19 @@ func (u *URIs) valid(rawurl string) bool {
 		}
 		return !u.BlockRelative
 	}
+	// Restrict scheme applicability by attribute role:
+	//   - data: URIs are only allowed on image resource attributes.
+	//   - mailto: URIs are only allowed on external navigational attributes.
+	switch pu.Scheme {
+	case "data":
+		if kind != uriImageResource && kind != uriResourceSet {
+			return false
+		}
+	case "mailto":
+		if kind != uriExternal {
+			return false
+		}
+	}
 	check, ok := u.AllowSchemes[pu.Scheme]
 	if check == nil {
 		return ok
@@ -81,31 +104,102 @@ func (u *URIs) valid(rawurl string) bool {
 	return check(pu)
 }
 
+// validSet validates an HTML srcset/imagesrcset attribute following the WHATWG
+// image candidate string parsing rules (https://html.spec.whatwg.org/#parsing-a-srcset-attribute).
 func (u *URIs) validSet(attrVal string) (keep bool) {
-	// https://html.spec.whatwg.org/#srcset-attribute
-	values := strings.Split(attrVal, ",")
-	for _, val := range values {
-		fileAndSize := strings.Fields(strings.TrimSpace(val))
-		var size string
-		switch len(fileAndSize) {
-		case 2:
-			size = fileAndSize[1]
-			if !matchWidthOrDensityDescriptor(size) {
-				return false
-			}
-		case 1:
-		default:
+	s := attrVal
+	count := 0
+	for {
+		s = trimASCIIWhitespaceLeft(s)
+		if s == "" {
+			return count > 0
+		}
+		// Reject stray leading or consecutive commas.
+		if s[0] == ',' {
 			return false
 		}
-		if !u.valid(fileAndSize[0]) {
+		// Read URL up to next ASCII whitespace.
+		end := indexASCIIWhitespace(s)
+		var urlPart string
+		if end < 0 {
+			urlPart = s
+			s = ""
+		} else {
+			urlPart = s[:end]
+			s = s[end:]
+		}
+
+		// If the URL ends with a comma, there is no descriptor for this candidate.
+		if strings.HasSuffix(urlPart, ",") {
+			urlPart = strings.TrimSuffix(urlPart, ",")
+			// Reject trailing double commas or empty URL.
+			if urlPart == "" || strings.HasSuffix(urlPart, ",") {
+				return false
+			}
+			if !u.validForType(urlPart, uriResourceSet) {
+				return false
+			}
+			count++
+			// A trailing comma must be followed by another candidate.
+			if trimASCIIWhitespaceLeft(s) == "" {
+				return false
+			}
+			continue
+		}
+
+		if !u.validForType(urlPart, uriResourceSet) {
+			return false
+		}
+		count++
+
+		s = trimASCIIWhitespaceLeft(s)
+		if s == "" {
+			return true
+		}
+
+		// Parse optional descriptor up to next comma or EOF.
+		commaIdx := strings.IndexByte(s, ',')
+		var desc string
+		if commaIdx < 0 {
+			desc = strings.TrimSpace(s)
+			s = ""
+		} else {
+			desc = strings.TrimSpace(s[:commaIdx])
+			s = s[commaIdx+1:]
+			// Trailing comma with no subsequent candidate is rejected.
+			if trimASCIIWhitespaceLeft(s) == "" {
+				return false
+			}
+		}
+		if desc != "" && !matchWidthOrDensityDescriptor(desc) {
 			return false
 		}
 	}
-	return true
+}
+
+func isASCIIWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\f' || b == '\r'
+}
+
+func trimASCIIWhitespaceLeft(s string) string {
+	i := 0
+	for i < len(s) && isASCIIWhitespace(s[i]) {
+		i++
+	}
+	return s[i:]
+}
+
+func indexASCIIWhitespace(s string) int {
+	for i := 0; i < len(s); i++ {
+		if isASCIIWhitespace(s[i]) {
+			return i
+		}
+	}
+	return -1
 }
 
 var matchWidthOrDensityDescriptor = match.Or(
-	match.Combine(match.IntegerBetween(0, math.MaxInt64),
+	match.Combine(match.IntegerBetween(1, math.MaxInt64),
 		match.Exact("w")),
 	match.Combine(match.FloatBetween(0, math.MaxFloat64),
 		match.Exact("x")),
@@ -132,26 +226,33 @@ func containsWhiteSpace(s string) bool {
 	return false
 }
 
-const maxDataURIAllowedFormatSize = len(`image/jpeg;`)
-
 func filterDataURIs(u *url.URL) (valid bool) {
-	var format string
-loop:
-	for pos, r := range u.Opaque {
-		if pos > maxDataURIAllowedFormatSize {
-			return false
-		}
-		switch r {
-		case ',', ';':
-			format = u.Opaque[:pos]
-			break loop
-		}
+	meta, payload, ok := strings.Cut(u.Opaque, ",")
+	if !ok {
+		return false
 	}
-	switch format {
-	case "image/gif", "image/jpeg", "image/png", "image/webp":
-		return true
+	switch meta {
+	case "image/gif;base64", "image/jpeg;base64", "image/png;base64", "image/webp;base64":
+	default:
+		return false
 	}
-	return false
+	// Strip ASCII whitespace (permitted inside multiline base64 data URIs)
+	// and verify the payload is valid standard base64.
+	var sb strings.Builder
+	sb.Grow(len(payload))
+	for i := 0; i < len(payload); i++ {
+		b := payload[i]
+		if isASCIIWhitespace(b) {
+			continue
+		}
+		sb.WriteByte(b)
+	}
+	cleaned := sb.String()
+	if cleaned == "" {
+		return false
+	}
+	_, err := base64.StdEncoding.DecodeString(cleaned)
+	return err == nil
 }
 
 type uriType uint
@@ -159,36 +260,44 @@ type uriType uint
 const (
 	uriExternal uriType = iota
 	uriResource
+	uriImageResource
 	uriResourceSet
+	uriBlocked
 )
 
 var uriTypes = map[sanitize.TagName]map[sanitize.AttributeName]uriType{
 	"a":          {"href": uriExternal, "ping": uriExternal},
+	"applet":     {"code": uriResource, "codebase": uriResource, "archive": uriResource},
 	"area":       {"href": uriExternal, "ping": uriExternal},
 	"audio":      {"src": uriResource},
 	"base":       {"href": uriExternal},
+	"bgsound":    {"src": uriResource},
 	"blockquote": {"cite": uriExternal},
+	"body":       {"background": uriImageResource},
 	"button":     {"formaction": uriExternal},
 	"del":        {"cite": uriExternal},
 	"embed":      {"src": uriResource},
 	"form":       {"action": uriExternal},
-	"iframe":     {"src": uriExternal, "longdesc": uriExternal},
-	"img":        {"src": uriResource, "srcset": uriResourceSet, "longdesc": uriExternal, "usemap": uriResource},
-	"input":      {"src": uriExternal, "formaction": uriExternal, "usemap": uriExternal},
+	"frame":      {"src": uriExternal, "longdesc": uriExternal},
+	"head":       {"profile": uriExternal},
+	"html":       {"manifest": uriResource},
+	"iframe":     {"src": uriExternal, "longdesc": uriExternal, "srcdoc": uriBlocked},
+	"img":        {"src": uriImageResource, "srcset": uriResourceSet, "longdesc": uriExternal, "usemap": uriResource},
+	"input":      {"src": uriImageResource, "formaction": uriExternal, "usemap": uriExternal},
 	"ins":        {"cite": uriExternal},
+	"isindex":    {"action": uriExternal, "formaction": uriExternal},
 	"link":       {"href": uriExternal, "imagesrcset": uriResourceSet},
 	"object":     {"data": uriResource, "codebase": uriResource, "archive": uriResource, "classid": uriResource, "usemap": uriExternal},
 	"q":          {"cite": uriExternal},
 	"script":     {"src": uriResource},
-	"source":     {"src": uriResource, "srcset": uriResourceSet},
+	"source":     {"src": uriImageResource, "srcset": uriResourceSet},
+	"table":      {"background": uriImageResource},
+	"tbody":      {"background": uriImageResource},
+	"td":         {"background": uriImageResource},
+	"tfoot":      {"background": uriImageResource},
+	"th":         {"background": uriImageResource},
+	"thead":      {"background": uriImageResource},
+	"tr":         {"background": uriImageResource},
 	"track":      {"src": uriResource},
-	"video":      {"src": uriResource, "poster": uriResource},
-	"body":       {"background": uriResource},
-	"table":      {"background": uriResource},
-	"td":         {"background": uriResource},
-	"th":         {"background": uriResource},
-	"tr":         {"background": uriResource},
-	"thead":      {"background": uriResource},
-	"tbody":      {"background": uriResource},
-	"tfoot":      {"background": uriResource},
+	"video":      {"src": uriResource, "poster": uriImageResource},
 }
