@@ -58,21 +58,28 @@ type StyleFilter func(tag TagName, style StyleToken) (keep bool)
 //	}
 func StyleAttribute(sf StyleFilter) AttributeModifier {
 	return func(tag TagName, attrs *[]html.Attribute) {
-		var (
-			style *html.Attribute
-			pos   int
-		)
+		pos := -1
 		for i, a := range *attrs {
-			if a.Key != "style" {
+			if a.Namespace != "" || a.Key != "style" {
 				continue
 			}
-			style = &((*attrs)[i])
 			pos = i
+			break
 		}
-		if style == nil {
+		if pos == -1 {
 			return
 		}
 
+		// Drop any duplicate style attributes (keeping only the first)
+		// in case this modifier is invoked directly before deduplication.
+		if pos+1 < len(*attrs) {
+			rest := slices.DeleteFunc((*attrs)[pos+1:], func(a html.Attribute) bool {
+				return a.Namespace == "" && a.Key == "style"
+			})
+			*attrs = (*attrs)[:pos+1+len(rest)]
+		}
+
+		style := &(*attrs)[pos]
 		style.Val = serializeStyle(func(yield func(StyleToken) bool) {
 			for tok := range tokenizeStyleAttr(style.Val) {
 				if !sf(tag, tok) {

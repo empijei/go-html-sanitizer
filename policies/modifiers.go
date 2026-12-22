@@ -58,6 +58,9 @@ func AddIFrameSandbox(p *sanitize.Policy, allow ...SandboxValue) {
 		var sandbox *html.Attribute
 	loop:
 		for i, attr := range *attrs {
+			if attr.Namespace != "" {
+				continue
+			}
 			switch attr.Key {
 			case "sandbox":
 				sandbox = &(*attrs)[i]
@@ -82,6 +85,9 @@ func AddAttributeCrossOrigin(p *sanitize.Policy) {
 		var crossOrigin *html.Attribute
 	loop:
 		for i, attr := range *attrs {
+			if attr.Namespace != "" {
+				continue
+			}
 			switch attr.Key {
 			case "crossorigin":
 				crossOrigin = &(*attrs)[i]
@@ -105,11 +111,18 @@ func AddAttributeTarget(p *sanitize.Policy) {
 	add := func(_ string, attrs *[]html.Attribute) {
 		var href, target *html.Attribute
 		for i, attr := range *attrs {
+			if attr.Namespace != "" {
+				continue
+			}
 			switch attr.Key {
 			case "target":
-				target = &(*attrs)[i]
+				if target == nil {
+					target = &(*attrs)[i]
+				}
 			case "href":
-				href = &(*attrs)[i]
+				if href == nil {
+					href = &(*attrs)[i]
+				}
 			}
 		}
 		if href == nil {
@@ -142,19 +155,33 @@ func AddAttributeRel(p *sanitize.Policy, vals ...string) {
 	if len(vals) == 0 {
 		vals = defaultRels
 	}
-	prebuilt := strings.Join(vals, " ")
-	set := map[string]struct{}{}
-	for _, k := range vals {
-		set[k] = struct{}{}
+	reqVals := make([]string, 0, len(vals))
+	reqSet := make(map[string]struct{}, len(vals))
+	for _, v := range vals {
+		low := strings.ToLower(v)
+		if _, dup := reqSet[low]; dup {
+			continue
+		}
+		reqSet[low] = struct{}{}
+		reqVals = append(reqVals, v)
 	}
-	add := func(_ string, attrs *[]html.Attribute) {
+	prebuilt := strings.Join(reqVals, " ")
+
+	add := func(tag string, attrs *[]html.Attribute) {
 		var rel, href *html.Attribute
 		for i, attr := range *attrs {
+			if attr.Namespace != "" {
+				continue
+			}
 			switch attr.Key {
 			case "rel":
-				rel = &(*attrs)[i]
+				if rel == nil {
+					rel = &(*attrs)[i]
+				}
 			case "href":
-				href = &(*attrs)[i]
+				if href == nil {
+					href = &(*attrs)[i]
+				}
 			}
 		}
 		if href == nil {
@@ -171,23 +198,63 @@ func AddAttributeRel(p *sanitize.Policy, vals ...string) {
 			rel.Val = prebuilt
 			return
 		}
-		toAdd, release := relAddPool.Clone(set)
+
+		// Filter user-supplied rel tokens against the policy's rel filter (if any)
+		// before appending required defaults, so invalid tokens or whitespace
+		// cannot cause filterAttributes to drop the entire rel attribute.
+		relFilter := relAttrFilter(p, tag)
+
+		seen, release := relAddPool.Get()
 		defer release()
-		for tok := range strings.FieldsSeq(rel.Val) {
-			delete(toAdd, tok)
+
+		var sb strings.Builder
+		writeTok := func(tok string) {
+			if sb.Len() > 0 {
+				sb.WriteByte(' ')
+			}
+			sb.WriteString(tok)
 		}
-		for _, v := range vals {
-			_, missing := toAdd[v]
-			if !missing {
+
+		for tok := range strings.FieldsSeq(rel.Val) {
+			low := strings.ToLower(tok)
+			if _, dup := seen[low]; dup {
 				continue
 			}
-			rel.Val += " " + v
+			if relFilter != nil && !relFilter(tok) {
+				continue
+			}
+			seen[low] = struct{}{}
+			writeTok(tok)
 		}
+		for _, v := range reqVals {
+			if _, present := seen[strings.ToLower(v)]; present {
+				continue
+			}
+			writeTok(v)
+		}
+		rebuilt := sb.String()
+		if relFilter != nil && !relFilter(rebuilt) {
+			rebuilt = prebuilt
+		}
+		rel.Val = rebuilt
 	}
 	addRelMap := map[sanitize.TagName][]sanitize.AttributeModifier{
 		"a": {add}, "area": {add}, "base": {add}, "link": {add},
 	}
 	p.ModifyAttributes.Add(addRelMap)
+}
+
+func relAttrFilter(p *sanitize.Policy, tag sanitize.TagName) sanitize.AttributeFilter {
+	if flt, ok := p.Allow[tag]["rel"]; ok {
+		return flt
+	}
+	if flt, ok := p.Must[tag]["rel"]; ok {
+		return flt
+	}
+	if flt, ok := p.Allow[sanitize.AllTags]["rel"]; ok {
+		return flt
+	}
+	return nil
 }
 
 var relAddPool = mpool.New[string, struct{}]()

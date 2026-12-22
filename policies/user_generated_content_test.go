@@ -128,6 +128,71 @@ func TestUGCGeneratedPayloads(t *testing.T) {
 	})
 }
 
+func TestUGCCriticalRegressions(t *testing.T) {
+	tst.Go(t)
+	ugcp := policies.UserGeneratedContent()
+
+	t.Run("duplicate rel attributes cannot bypass rel enforcement", func(t *testing.T) {
+		got := ugcp.SanitizeString(`<a href="https://example.com" rel="opener" rel="x">link</a>`)
+		tst.Is(`<a href="https://example.com" rel="nofollow noreferrer ugc" target="_blank">link</a>`, got, t)
+	})
+
+	t.Run("invalid or malformed rel values cannot strip required defaults", func(t *testing.T) {
+		cases := []struct {
+			name string
+			in   string
+			want string
+		}{
+			{
+				name: "unknown token",
+				in:   `<a href="https://example.com" rel="invalid">link</a>`,
+				want: `<a href="https://example.com" rel="nofollow noreferrer ugc" target="_blank">link</a>`,
+			},
+			{
+				name: "whitespace only",
+				in:   `<a href="https://example.com" rel="   ">link</a>`,
+				want: `<a href="https://example.com" rel="nofollow noreferrer ugc" target="_blank">link</a>`,
+			},
+			{
+				name: "opener token stripped",
+				in:   `<a href="https://example.com" rel="opener">link</a>`,
+				want: `<a href="https://example.com" rel="nofollow noreferrer ugc" target="_blank">link</a>`,
+			},
+			{
+				name: "mixed valid and invalid tokens",
+				in:   `<a href="https://example.com" rel="  external invalid NOFOLLOW  ">link</a>`,
+				want: `<a href="https://example.com" rel="external NOFOLLOW noreferrer ugc" target="_blank">link</a>`,
+			},
+			{
+				name: "excessive repeated tokens",
+				in:   `<a href="https://example.com" rel="` + strings.Repeat("external ", 40) + `">link</a>`,
+				want: `<a href="https://example.com" rel="external nofollow noreferrer ugc" target="_blank">link</a>`,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				tst.Is(tc.want, ugcp.SanitizeString(tc.in), t)
+			})
+		}
+	})
+
+	t.Run("duplicate href and target attributes respect first attribute", func(t *testing.T) {
+		got := ugcp.SanitizeString(`<a href="https://example.com" href="/relative">ext</a>`)
+		tst.Is(`<a href="https://example.com" rel="nofollow noreferrer ugc" target="_blank">ext</a>`, got, t)
+
+		got = ugcp.SanitizeString(`<a href="/relative" href="https://example.com">rel</a>`)
+		tst.Is(`<a href="/relative" rel="nofollow noreferrer ugc">rel</a>`, got, t)
+
+		got = ugcp.SanitizeString(`<a href="https://example.com" target="_top" target="_self">ext</a>`)
+		tst.Is(`<a href="https://example.com" target="_blank" rel="nofollow noreferrer ugc">ext</a>`, got, t)
+	})
+
+	t.Run("svg void element with children does not wipe document", func(t *testing.T) {
+		got := ugcp.SanitizeString(`<p>before</p><svg><br>x</br></svg><p>after</p>`)
+		tst.Is(`<p>before</p><p>after</p>`, got, t)
+	})
+}
+
 func BenchmarkUGC_Sanitize(b *testing.B) {
 	ugcp := policies.UserGeneratedContent()
 	in := strings.NewReader(inMisc)

@@ -173,6 +173,13 @@ func (p *Policy) sanitizeDOM(fr *fragment) error {
 			replaceWithText(n, replace)
 			continue
 		}
+		if n.Namespace != "" {
+			// Drop foreign-content subtrees (e.g. SVG, MathML) completely so
+			// foreign elements are never matched against HTML allowlists or
+			// promoted into the HTML namespace.
+			replaceWithText(n, "")
+			continue
+		}
 
 		mustAttrs, mustTag := p.Must[tagName]
 		allowAttrs, allowedTag := p.Allow[tagName]
@@ -180,11 +187,17 @@ func (p *Policy) sanitizeDOM(fr *fragment) error {
 			remove = append(remove, n)
 			continue
 		}
+		p.dedupeAttributes(n)
 		p.applyModifiers(globModif, tagName, n)
 		p.filterAttributes(n, uris, tagName, globAllow, allowAttrs, mustAttrs)
 		if mustTag && !p.checkMust(mustAttrs, n) {
 			remove = append(remove, n)
 			continue
+		}
+		if tagName == "iframe" {
+			// html.Render writes TextNode children of <iframe> literally without
+			// escaping; strip all children so fallback markup cannot survive.
+			removeChildren(n)
 		}
 	}
 	for _, r := range remove {
@@ -228,6 +241,26 @@ func (p *Policy) applyModifiers(globModif []AttributeModifier, tagName string, n
 }
 
 var seenPool = mpool.New[string, struct{}]()
+
+// dedupeAttributes removes duplicate attributes from n, keeping the first
+// occurrence of each attribute key (matching HTML5 parsing semantics).
+// It runs before modifiers so modifiers cannot be bypassed by duplicate
+// attributes.
+func (p *Policy) dedupeAttributes(n *html.Node) {
+	if len(n.Attr) <= 1 {
+		return
+	}
+	seen, release := seenPool.Get()
+	defer release()
+	filterAttributes(n, func(_ *html.Node, attr html.Attribute) (keep bool) {
+		key := getKey(attr)
+		if _, ok := seen[key]; ok {
+			return false
+		}
+		seen[key] = struct{}{}
+		return true
+	})
+}
 
 func (p *Policy) filterAttributes(n *html.Node, uris URIs, tagName string, globAllow, allowAttrs, mustAttrs map[AttributeName]AttributeFilter) {
 	seen, release := seenPool.Get()

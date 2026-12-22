@@ -168,6 +168,71 @@ func TestPolicy_Sanitize(t *testing.T) {
 		got := p.SanitizeString(`<b style="color:red">text</b><u style="color:blue">text</u>`)
 		tst.Is(`<b style="color: red">text</b><u style="color: blue">text</u>`, got, t)
 	})
+
+	t.Run("duplicate style attributes cannot bypass StyleAttribute", func(t *testing.T) {
+		p := &sanitize.Policy{
+			Allow: sanitize.Filter{
+				"b":              nil,
+				"u":              nil,
+				sanitize.AllTags: {"style": nil},
+			},
+			ModifyAttributes: sanitize.Modifier{
+				sanitize.AllTags: {
+					sanitize.StyleAttribute(func(_ sanitize.TagName, style sanitize.StyleToken) bool {
+						return style.Property == "color"
+					}),
+				},
+			},
+		}
+		got := p.SanitizeString(`<b style="position: fixed" style="color: red">text</b>`)
+		tst.Is(`<b>text</b>`, got, t)
+
+		got = p.SanitizeString(`<u style="color: blue; position: fixed" style="position: absolute">text</u>`)
+		tst.Is(`<u style="color: blue">text</u>`, got, t)
+	})
+
+	t.Run("foreign content namespace isolation", func(t *testing.T) {
+		p := &sanitize.Policy{
+			Allow: sanitize.Filter{
+				"p":      nil,
+				"br":     nil,
+				"a":      {"href": nil},
+				"iframe": {"src": nil},
+			},
+			URIs: policies.NewURIs(),
+		}
+		// Void element with children inside <svg> must not cause html.Render to fail and wipe output.
+		got := p.SanitizeString(`<p>before</p><svg><br>inside</br></svg><p>after</p>`)
+		tst.Is(`<p>before</p><p>after</p>`, got, t)
+
+		// Foreign elements sharing HTML tag names must not be promoted into HTML.
+		got = p.SanitizeString(`<p>ok</p><svg><a href="https://example.com">link</a></svg><math><mtext><p>math</p></mtext></math>`)
+		tst.Is(`<p>ok</p>`, got, t)
+
+		// Nested SVG iframe must not survive into HTML.
+		got = p.SanitizeString(`<svg><iframe src="https://example.com"><iframe src="https://example.com"></iframe><p>breakout</p></iframe></svg><p>safe</p>`)
+		tst.Is(`<p>safe</p>`, got, t)
+	})
+
+	t.Run("allowed iframe strips fallback children", func(t *testing.T) {
+		p := &sanitize.Policy{
+			Allow: sanitize.Filter{
+				"iframe": {"src": nil},
+			},
+			URIs: policies.NewURIs(),
+		}
+		got := p.SanitizeString(`<iframe src="https://example.com"><b>fallback</b></iframe>`)
+		tst.Is(`<iframe src="https://example.com"></iframe>`, got, t)
+	})
+
+	t.Run("explicit Remove replacement works for foreign root tags", func(t *testing.T) {
+		p := &sanitize.Policy{
+			Allow:  sanitize.Filter{"p": nil},
+			Remove: map[sanitize.TagName]string{"svg": "[svg]"},
+		}
+		got := p.SanitizeString(`<p>a</p><svg><br>x</br></svg><p>b</p>`)
+		tst.Is(`<p>a</p>[svg]<p>b</p>`, got, t)
+	})
 }
 
 func TestPolicy_Relax(t *testing.T) {

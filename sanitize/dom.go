@@ -159,11 +159,17 @@ func filterAttributes(n *html.Node, filter func(n *html.Node, attr html.Attribut
 	})
 }
 
-func replaceWithText(n *html.Node, text string) {
-	// Detach children from DOM.
+func removeChildren(n *html.Node) {
 	for child := range n.ChildNodes() {
 		child.Parent = nil
 	}
+	n.FirstChild = nil
+	n.LastChild = nil
+}
+
+func replaceWithText(n *html.Node, text string) {
+	// Detach children from DOM.
+	removeChildren(n)
 	*n = html.Node{
 		Parent:      n.Parent,
 		PrevSibling: n.PrevSibling,

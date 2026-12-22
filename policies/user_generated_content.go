@@ -120,7 +120,24 @@ func UserGeneratedContent() *sanitize.Policy {
 		},
 		URIs:             NewURIs(),
 		ModifyAttributes: map[sanitize.TagName][]sanitize.AttributeModifier{},
-		Remove:           map[sanitize.TagName]string{"script": "", "style": ""},
+		Remove: map[sanitize.TagName]string{
+			"applet":    "",
+			"embed":     "",
+			"iframe":    "",
+			"math":      "",
+			"noembed":   "",
+			"noframes":  "",
+			"noscript":  "",
+			"object":    "",
+			"plaintext": "",
+			"script":    "",
+			"style":     "",
+			"svg":       "",
+			"template":  "",
+			"textarea":  "",
+			"title":     "",
+			"xmp":       "",
+		},
 	}
 
 	maps.Insert(p.Allow, maps.All(AllowLists))

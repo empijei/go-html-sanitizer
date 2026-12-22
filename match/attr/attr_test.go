@@ -58,6 +58,8 @@ func TestMatch(t *testing.T) {
 		check(t, true, attr.Rel, "alternate  author")
 		check(t, false, attr.Rel, "foo")
 		check(t, false, attr.Rel, "nofollow foo")
+		check(t, false, attr.Rel, "opener")
+		check(t, false, attr.Rel, "noopener opener")
 	})
 	t.Run("shapes", func(t *testing.T) {
 		check(t, true, attr.Shapes, "rect")

@@ -33,7 +33,7 @@ var (
 	}).Matcher()
 	relToks = []string{
 		"alternate", "author", "bookmark", "canonical", "compression", "dns", "expect", "external",
-		"help", "icon", "license", "manifest", "me", "modulepreload", "next", "nofollow", "noopener", "noreferrer", "opener",
+		"help", "icon", "license", "manifest", "me", "modulepreload", "next", "nofollow", "noopener", "noreferrer",
 		"pingback", "preconnect", "prefetch", "preload", "prerender", "prev", "privacy", "search", "stylesheet", "tag",
 		"terms-of-service", "ugc",
 	}
