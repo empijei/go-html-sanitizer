@@ -220,13 +220,13 @@ func TestUGCHighRegressions(t *testing.T) {
 		p2 := policies.UserGeneratedContent()
 
 		// Mutate p1's global and image attribute maps aggressively.
-		p1.Allow.Relax(sanitize.Filter{
-			sanitize.AllTags: {"data-custom": nil},
-			"img":            {"data-img": nil},
-		})
-		p1.Allow.Restrict(sanitize.Filter{
-			"p": nil,
-		})
+		p1.Allow[sanitize.AllTags]["data-custom"] = nil
+		p1.Allow["img"]["data-img"] = nil
+		delete(p1.Allow, "a")
+		delete(p1.Allow, "img")
+
+		// Deleting tags from p1.Allow disables them even though they remain in p1.Must.
+		tst.Is(`link`, p1.SanitizeString(`<a href="https://example.com">link</a><img src="https://example.com/a.png">`), t)
 
 		// p2 must remain completely unaffected.
 		got := p2.SanitizeString(`<p data-custom="x">hi</p><img src="https://example.com/a.png" data-img="y">`)

@@ -396,15 +396,11 @@ func compilePolicySpec(p *sanitize.Policy) *policySpec {
 	}
 	for tag, attrs := range p.Must {
 		if tag == sanitize.AllTags {
-			for a := range attrs {
-				s.globalAttr[a] = true
-			}
 			continue
 		}
-		if s.removedTags[tag] {
+		if !s.allowedTags[tag] || s.removedTags[tag] {
 			continue
 		}
-		s.allowedTags[tag] = true
 		if s.allowedAttr[tag] == nil {
 			s.allowedAttr[tag] = make(map[string]bool)
 		}

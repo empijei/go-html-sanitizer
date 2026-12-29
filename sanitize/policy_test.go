@@ -89,6 +89,9 @@ func TestPolicy_Sanitize(t *testing.T) {
 
 	t.Run("must after filter", func(t *testing.T) {
 		p := &sanitize.Policy{
+			Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
+				"a": nil,
+			},
 			Must: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
 				"a": {"href": nil},
 			},
@@ -100,6 +103,9 @@ func TestPolicy_Sanitize(t *testing.T) {
 
 	t.Run("must before filter", func(t *testing.T) {
 		p := &sanitize.Policy{
+			Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
+				"a": nil,
+			},
 			Must: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
 				"a": {"href": nil},
 			},
@@ -111,6 +117,9 @@ func TestPolicy_Sanitize(t *testing.T) {
 
 	t.Run("must yes", func(t *testing.T) {
 		p := &sanitize.Policy{
+			Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
+				"a": nil,
+			},
 			Must: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
 				"a": {"href": nil},
 			},
@@ -118,6 +127,17 @@ func TestPolicy_Sanitize(t *testing.T) {
 		}
 		got := p.SanitizeString(`prefix <a href="https://foo.bar">link text</a> suffix`)
 		tst.Is(`prefix <a href="https://foo.bar">link text</a> suffix`, got, t)
+	})
+
+	t.Run("must does not implicitly allow tag", func(t *testing.T) {
+		p := &sanitize.Policy{
+			Must: sanitize.Filter{
+				"a": {"href": nil},
+			},
+			URIs: policies.NewURIs(),
+		}
+		got := p.SanitizeString(`prefix <a href="https://foo.bar">link text</a> suffix`)
+		tst.Is(`prefix link text suffix`, got, t)
 	})
 
 	t.Run("styles", func(t *testing.T) {
@@ -237,211 +257,25 @@ func TestPolicy_Sanitize(t *testing.T) {
 	})
 }
 
-func TestPolicy_Relax(t *testing.T) {
-	tst.Go(t)
-	t.Run("basic merge", func(t *testing.T) {
-		p1 := &sanitize.Policy{
-			Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
-				"b": nil,
-			},
-		}
-		p2 := &sanitize.Policy{
-			Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
-				"i": nil,
-			},
-		}
-		p1.Allow.Relax(p2.Allow)
-		got := p1.SanitizeString("<b>bold</b> <i>italic</i>")
-		tst.Is("<b>bold</b> <i>italic</i>", got, t)
-	})
-
-	t.Run("attribute merge", func(t *testing.T) {
-		p1 := &sanitize.Policy{
-			Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
-				"a": {"href": nil},
-			},
-			URIs: policies.NewURIs(),
-		}
-		p2 := &sanitize.Policy{
-			Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
-				"a": {"title": nil},
-			},
-		}
-		p1.Allow.Relax(p2.Allow)
-		got := p1.SanitizeString(`<a href="https://trusted.dev/" title="home">link</a>`)
-		tst.Is(`<a href="https://trusted.dev/" title="home">link</a>`, got, t)
-	})
-
-	t.Run("filter OR", func(t *testing.T) {
-		p1 := &sanitize.Policy{
-			Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
-				"span": {"class": func(v string) bool { return v == "red" }},
-			},
-		}
-		p2 := &sanitize.Policy{
-			Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
-				"span": {"class": func(v string) bool { return v == "blue" }},
-			},
-		}
-		p1.Allow.Relax(p2.Allow)
-		tst.Is(`<span class="red">red</span>`, p1.SanitizeString(`<span class="red">red</span>`), t)
-		tst.Is(`<span class="blue">blue</span>`, p1.SanitizeString(`<span class="blue">blue</span>`), t)
-		tst.Is(`<span>green</span>`, p1.SanitizeString(`<span class="green">green</span>`), t)
-	})
-
-	t.Run("allow global merge", func(t *testing.T) {
-		p1 := &sanitize.Policy{
-			Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
-				"span": nil,
-				sanitize.AllTags: {
-					"class": func(v string) bool { return v == "red" },
-				},
-			},
-		}
-		p2 := &sanitize.Policy{
-			Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
-				sanitize.AllTags: {"class": func(v string) bool { return v == "blue" }},
-			},
-		}
-		p1.Allow.Relax(p2.Allow)
-		tst.Is(`<span class="red">red</span>`, p1.SanitizeString(`<span class="red">red</span>`), t)
-		tst.Is(`<span class="blue">blue</span>`, p1.SanitizeString(`<span class="blue">blue</span>`), t)
-	})
-
-	t.Run("modifier chaining", func(t *testing.T) {
-		p1 := &sanitize.Policy{
-			Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
-				"b": {"class": nil, "id": nil},
-			},
-			ModifyAttributes: map[sanitize.TagName][]sanitize.AttributeModifier{
-				"b": {func(_ string, attrs *[]html.Attribute) {
-					*attrs = append(*attrs, html.Attribute{Key: "class", Val: "bold"})
-				}},
-			},
-		}
-		p2 := &sanitize.Policy{
-			Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
-				"b": {"class": nil, "id": nil},
-			},
-			ModifyAttributes: map[sanitize.TagName][]sanitize.AttributeModifier{
-				"b": {func(_ string, attrs *[]html.Attribute) {
-					*attrs = append(*attrs, html.Attribute{Key: "id", Val: "b1"})
-				}},
-			},
-		}
-		p1.Allow.Relax(p2.Allow)
-		p1.ModifyAttributes.Add(p2.ModifyAttributes)
-		// Should have both modifiers.
-		got := p1.SanitizeString("<b>text</b>")
-		tst.Is(`<b class="bold" id="b1">text</b>`, got, t)
-	})
-}
-
-func TestPolicy_Restrict(t *testing.T) {
-	tst.Go(t)
-	t.Run("basic intersection", func(t *testing.T) {
-		p1 := &sanitize.Policy{
-			Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
-				"b": nil,
-				"i": nil,
-			},
-		}
-		p2 := &sanitize.Policy{
-			Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
-				"i": nil,
-			},
-		}
-		p1.Allow.Restrict(p2.Allow)
-		got := p1.SanitizeString("<b>bold</b> <i>italic</i>")
-		tst.Is("bold <i>italic</i>", got, t)
-	})
-
-	t.Run("filter AND", func(t *testing.T) {
-		p1 := &sanitize.Policy{
-			Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
-				"span": {"class": func(v string) bool { return strings.HasPrefix(v, "text-") }},
-			},
-		}
-		p2 := &sanitize.Policy{
-			Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
-				"span": {"class": func(v string) bool { return strings.HasSuffix(v, "-red") }},
-			},
-		}
-		p1.Allow.Restrict(p2.Allow)
-		tst.Is(`<span class="text-red">red</span>`, p1.SanitizeString(`<span class="text-red">red</span>`), t)
-		tst.Is(`<span>text-blue</span>`, p1.SanitizeString(`<span class="text-blue">text-blue</span>`), t)
-		tst.Is(`<span>bg-red</span>`, p1.SanitizeString(`<span class="bg-red">bg-red</span>`), t)
-	})
-
-	t.Run("allow global intersection", func(t *testing.T) {
-		p1 := &sanitize.Policy{
-			Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
-				"span":           nil,
-				sanitize.AllTags: {"class": func(v string) bool { return strings.HasPrefix(v, "text-") }},
-			},
-		}
-		p2 := &sanitize.Policy{
-			Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
-				"span":           nil,
-				sanitize.AllTags: {"class": func(v string) bool { return strings.HasSuffix(v, "-red") }},
-			},
-		}
-		p1.Allow.Restrict(p2.Allow)
-		tst.Is(`<span class="text-red">red</span>`, p1.SanitizeString(`<span class="text-red">red</span>`), t)
-		tst.Is(`<span>text-blue</span>`, p1.SanitizeString(`<span class="text-blue">text-blue</span>`), t)
-	})
-
-	t.Run("drops attributes absent from other filter", func(t *testing.T) {
-		p1 := &sanitize.Policy{
-			Allow: sanitize.Filter{
-				"a": {"href": nil, "title": nil, "rel": nil},
-			},
-			URIs: policies.NewURIs(),
-		}
-		p2 := &sanitize.Policy{
-			Allow: sanitize.Filter{
-				"a": {"href": nil},
-			},
-		}
-		p1.Allow.Restrict(p2.Allow)
-		got := p1.SanitizeString(`<a href="https://example.com" title="drop" rel="nofollow">link</a>`)
-		tst.Is(`<a href="https://example.com">link</a>`, got, t)
-
-		// Restricting against nil attribute map strips all attributes on that tag.
-		p1.Allow.Restrict(sanitize.Filter{"a": nil})
-		got = p1.SanitizeString(`<a href="https://example.com">link</a>`)
-		tst.Is(`<a>link</a>`, got, t)
-	})
-
-	t.Run("nil filter restricted by non-nil filter does not panic", func(t *testing.T) {
-		p1 := &sanitize.Policy{
-			Allow: sanitize.Filter{
-				"span": {"class": nil},
-			},
-		}
-		p2 := &sanitize.Policy{
-			Allow: sanitize.Filter{
-				"span": {"class": func(v string) bool { return v == "ok" }},
-			},
-		}
-		p1.Allow.Restrict(p2.Allow)
-		tst.Is(`<span class="ok">x</span>`, p1.SanitizeString(`<span class="ok">x</span>`), t)
-		tst.Is(`<span>x</span>`, p1.SanitizeString(`<span class="bad">x</span>`), t)
-	})
-}
-
-func TestPolicy_RelaxNilTagMap(t *testing.T) {
+func TestPolicy_ModifierAdd(t *testing.T) {
 	tst.Go(t)
 	p := &sanitize.Policy{
-		Allow: sanitize.Filter{
-			"div": nil,
+		Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
+			"b": {"class": nil, "id": nil},
+		},
+		ModifyAttributes: map[sanitize.TagName][]sanitize.AttributeModifier{
+			"b": {func(_ string, attrs *[]html.Attribute) {
+				*attrs = append(*attrs, html.Attribute{Key: "class", Val: "bold"})
+			}},
 		},
 	}
-	p.Allow.Relax(sanitize.Filter{
-		"div": {"class": func(v string) bool { return v == "card" }},
+	p.ModifyAttributes.Add(sanitize.Modifier{
+		"b": {func(_ string, attrs *[]html.Attribute) {
+			*attrs = append(*attrs, html.Attribute{Key: "id", Val: "b1"})
+		}},
 	})
-	tst.Is(`<div class="card">ok</div>`, p.SanitizeString(`<div class="card">ok</div>`), t)
-	tst.Is(`<div>no</div>`, p.SanitizeString(`<div class="other">no</div>`), t)
+	got := p.SanitizeString("<b>text</b>")
+	tst.Is(`<b class="bold" id="b1">text</b>`, got, t)
 }
 
 func TestPolicy_FilterPrecedence(t *testing.T) {
@@ -470,6 +304,19 @@ func TestPolicy_FilterPrecedence(t *testing.T) {
 		}
 		tst.Is(`<a title="safe">ok</a>`, p.SanitizeString(`<a title="safe">ok</a>`), t)
 		tst.Is(`<a>no</a>`, p.SanitizeString(`<a title="other">no</a>`), t)
+	})
+
+	t.Run("tag-specific rule can loosen AllTags filter", func(t *testing.T) {
+		p := &sanitize.Policy{
+			Allow: sanitize.Filter{
+				"a":              {"title": nil},
+				"b":              nil,
+				sanitize.AllTags: {"title": func(v string) bool { return v == "safe" }},
+			},
+		}
+		tst.Is(`<a title="other">ok</a>`, p.SanitizeString(`<a title="other">ok</a>`), t)
+		tst.Is(`<b>no</b>`, p.SanitizeString(`<b title="other">no</b>`), t)
+		tst.Is(`<b title="safe">ok</b>`, p.SanitizeString(`<b title="safe">ok</b>`), t)
 	})
 }
 

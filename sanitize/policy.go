@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"slices"
 	"strings"
 
@@ -40,6 +39,11 @@ type (
 
 const (
 	// AllTags allows to specify rules that apply to all tags.
+	//
+	// In [Policy.Allow], tag-specific attribute rules in Allow or Must take
+	// precedence over AllTags: a more specific rule on a tag can either tighten
+	// or loosen (for example, with a nil allow-all filter) an attribute filter
+	// configured under AllTags.
 	AllTags TagName = "*"
 )
 
@@ -66,13 +70,23 @@ type Policy struct {
 	// A nil AttributeFilter is treated like an allow-all.
 	//
 	// The special value [AllTags] can be used to allow attributes on all tags.
+	// Tag-specific rules in Allow or Must take precedence over [AllTags], so a
+	// more specific rule for a tag can tighten or loosen (e.g. via a nil filter)
+	// a filter set under [AllTags].
 	//
 	// Rules are applied after modifiers.
 	Allow Filter
-	// Must is like Allow, but the attributes are mandatory.
+	// Must specifies mandatory attributes for tags allowed by Allow.
 	//
-	// Tags that appear here are implicitly allowed if and only if they have all
-	// the attributes specified.
+	// Must is strictly a constraint and does not implicitly allow a tag: a tag
+	// must still be present in Allow to be kept. Allowed tags that also appear
+	// in Must are kept if and only if they have all the attributes specified
+	// (matching their filters, if non-nil).
+	//
+	// Attributes listed in Must for an allowed tag are also permitted during
+	// attribute filtering even if not repeated in Allow. As with Allow, a
+	// tag-specific entry in Must takes precedence over [AllTags] and can loosen
+	// a global filter (for example, with a nil AttributeFilter).
 	Must Filter
 	// URIs is the policy applied to URIs.
 	//
@@ -208,12 +222,12 @@ func (p *Policy) sanitizeDOM(fr *fragment) error {
 			continue
 		}
 
-		mustAttrs, mustTag := p.Must[tagName]
 		allowAttrs, allowedTag := p.Allow[tagName]
-		if !allowedTag && !mustTag {
+		if !allowedTag {
 			remove = append(remove, n)
 			continue
 		}
+		mustAttrs, mustTag := p.Must[tagName]
 		p.dedupeAttributes(n)
 		p.applyModifiers(globModif, tagName, n)
 		p.filterAttributes(n, uris, tagName, globAllow, allowAttrs, mustAttrs)
@@ -333,94 +347,6 @@ func getKey(attr html.Attribute) string {
 		return attr.Namespace + ":" + attr.Key
 	}
 	return key
-}
-
-// Relax relaxes the filter so that everything that would be matched by either
-// filters is now matched.
-func (f *Filter) Relax(other Filter) {
-	if f == nil {
-		return
-	}
-	if (*f) == nil && other != nil {
-		(*f) = Filter{}
-	}
-	for tag, otherAttributeMap := range other {
-		pAttributeMap, ok := (*f)[tag]
-		if !ok {
-			(*f)[tag] = maps.Clone(otherAttributeMap)
-			continue
-		}
-		if len(otherAttributeMap) == 0 {
-			continue
-		}
-		if pAttributeMap == nil {
-			(*f)[tag] = maps.Clone(otherAttributeMap)
-			continue
-		}
-		orAttrMaps(pAttributeMap, otherAttributeMap)
-	}
-}
-
-func orAttrMaps(this, other map[AttributeName]AttributeFilter) {
-	for otherAttrName, otherFilter := range other {
-		pFilter, ok := this[otherAttrName]
-		if !ok || otherFilter == nil {
-			this[otherAttrName] = otherFilter
-			continue
-		}
-		if pFilter == nil {
-			continue
-		}
-		// Both are not nil, OR them.
-		this[otherAttrName] = func(attrValue string) (keep bool) {
-			return pFilter(attrValue) || otherFilter(attrValue)
-		}
-	}
-}
-
-// Restrict restricts the filter so that only things that would be matched by both
-// filters are now matched.
-func (f *Filter) Restrict(other Filter) {
-	if f == nil || *f == nil {
-		return
-	}
-
-	for tag, pAttributeMap := range *f {
-		otherAttributeMap, ok := other[tag]
-		if !ok {
-			delete(*f, tag)
-			continue
-		}
-		if len(pAttributeMap) == 0 {
-			continue
-		}
-		if len(otherAttributeMap) == 0 {
-			(*f)[tag] = nil
-			continue
-		}
-		andAttrMaps(pAttributeMap, otherAttributeMap)
-	}
-}
-
-func andAttrMaps(this, other map[AttributeName]AttributeFilter) {
-	for attrName, pFilter := range this {
-		otherFilter, ok := other[attrName]
-		if !ok {
-			delete(this, attrName)
-			continue
-		}
-		if otherFilter == nil {
-			continue
-		}
-		if pFilter == nil {
-			this[attrName] = otherFilter
-			continue
-		}
-		// Both are not nil, AND them.
-		this[attrName] = func(attrValue string) (keep bool) {
-			return pFilter(attrValue) && otherFilter(attrValue)
-		}
-	}
 }
 
 // Add inserts all the provided modifiers so that all are applied.

@@ -11,16 +11,14 @@ import (
 	"golang.org/x/net/html"
 )
 
-// ensureAttrAllowed ensures that if tag is already enabled in p.Allow (or p.Must),
+// ensureAttrAllowed ensures that if tag is already enabled in p.Allow,
 // the attribute is allowed so that filterAttributes will not silently strip an
 // attribute injected by a security-enforcing modifier.
 func ensureAttrAllowed(p *sanitize.Policy, tag sanitize.TagName, attrName sanitize.AttributeName, flt sanitize.AttributeFilter) {
 	if p == nil {
 		return
 	}
-	_, inAllow := p.Allow[tag]
-	_, inMust := p.Must[tag]
-	if !inAllow && !inMust {
+	if _, inAllow := p.Allow[tag]; !inAllow {
 		return
 	}
 	if _, ok := p.Allow[tag][attrName]; ok {
@@ -77,7 +75,7 @@ const (
 
 // AddIFrameSandbox forces the sandbox value on iframes to match the specified allowlist.
 //
-// If "iframe" is already allowed in p.Allow (or p.Must) without an explicit
+// If "iframe" is already allowed in p.Allow without an explicit
 // "sandbox" attribute rule, this helper also allows "sandbox" matching the
 // configured allowlist so the attribute is not silently stripped during filtering.
 //

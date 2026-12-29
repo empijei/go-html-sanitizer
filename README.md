@@ -15,7 +15,6 @@ you render in your web page, you likely need this sanitizer.
   - [Strict Mode](#strict-mode)
   - [Custom Policies](#custom-policies)
 - [Advanced Features](#advanced-features)
-  - [Composition](#composition)
   - [Style Attribute Sanitization](#style-attribute-sanitization)
   - [Inspection and Error Handling](#inspection-and-error-handling)
 - [Threat Model and Security](#threat-model-and-security)
@@ -130,9 +129,9 @@ var policy = &sanitize.Policy{
 			"rel": nil, // Optionally allow "a.rel".
 		},
 	},
-	Must: sanitize.Modifier{
+	Must: sanitize.Filter{
 		"a": {
-            "href": nil, // Allow "a.href" and make sure "a" is only allowed if it has an "href" attribute.
+            "href": nil, // Require "a.href" on allowed "a" tags.
         },
 	},
 	URIs: policies.NewURIs(), // Allow safe URIs
@@ -155,22 +154,6 @@ func Example(){
 Please see the full policy documentation [on pkg.go.dev](https://pkg.go.dev/github.com/empijei/go-html-sanitizer/sanitize#Policy).
 
 ## Advanced Features
-
-### Composition
-
-Filters can be combined using `Relax` (OR) and `Restrict` (AND) operations:
-
-```go
-// Match what is matched by either filter.
-filterA.Relax(filterB)
-
-// Match what is matched by both filters.
-filterA.Restrict(filterB)
-
-// Only allow what is allowed by both policies.
-// (This doesn't affect Must or Replace).
-policyA.Allow.Restrict(policyB.Allow)
-```
 
 ### Style Attribute Sanitization
 
