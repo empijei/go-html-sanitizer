@@ -175,59 +175,135 @@ func isCSSIdentChar(b byte) bool {
 	return isCSSIdentStart(b) || (b >= '0' && b <= '9')
 }
 
+// cssCursor advances through a CSS style attribute string without manual
+// index arithmetic.
+type cssCursor struct {
+	s string
+}
+
+func (c *cssCursor) eof() bool {
+	return len(c.s) == 0
+}
+
+func (c *cssCursor) peekByte() byte {
+	return c.s[0]
+}
+
+func (c *cssCursor) nextByte() byte {
+	b := c.s[0]
+	c.s = c.s[1:]
+	return b
+}
+
+func (c *cssCursor) hasPrefix(prefix string) bool {
+	return strings.HasPrefix(c.s, prefix)
+}
+
+func (c *cssCursor) consumePrefix(prefix string) bool {
+	rest, ok := strings.CutPrefix(c.s, prefix)
+	if !ok {
+		return false
+	}
+	c.s = rest
+	return true
+}
+
+func (c *cssCursor) consumePrefixFold(prefix string) bool {
+	if len(c.s) < len(prefix) || !strings.EqualFold(c.s[:len(prefix)], prefix) {
+		return false
+	}
+	c.s = c.s[len(prefix):]
+	return true
+}
+
+func (c *cssCursor) peekRune() (r rune, size int) {
+	return utf8.DecodeRuneInString(c.s)
+}
+
+func (c *cssCursor) nextRune() (r rune, ok bool) {
+	if c.eof() {
+		return 0, false
+	}
+	r, size := utf8.DecodeRuneInString(c.s)
+	c.s = c.s[size:]
+	return r, true
+}
+
+// consumeComment consumes a CSS comment starting at the cursor.
+// It returns consumed=true if a comment started at the cursor, and closed=false
+// if the comment was unterminated (exhausting the cursor).
+func (c *cssCursor) consumeComment() (consumed, closed bool) {
+	if !c.consumePrefix("/*") {
+		return false, true
+	}
+	_, after, found := strings.Cut(c.s, "*/")
+	if !found {
+		c.s = ""
+		return true, false
+	}
+	c.s = after
+	return true, true
+}
+
 // skipSpaceAndComments skips whitespace and CSS comments.
-// Returns ok == false if an unclosed comment is encountered.
-func skipSpaceAndComments(s string) (rem string, ok bool) {
-	pos := 0
-	for pos < len(s) {
-		if pos+1 < len(s) && s[pos] == '/' && s[pos+1] == '*' {
-			end := strings.Index(s[pos+2:], "*/")
-			if end < 0 {
-				return "", false
+// Returns false if an unclosed comment is encountered.
+func (c *cssCursor) skipSpaceAndComments() bool {
+	for !c.eof() {
+		if consumed, closed := c.consumeComment(); consumed {
+			if !closed {
+				return false
 			}
-			pos += 2 + end + 2
 			continue
 		}
-		r, size := utf8.DecodeRuneInString(s[pos:])
+		r, size := c.peekRune()
 		if size == 0 || !unicode.IsSpace(r) {
 			break
 		}
-		pos += size
+		c.s = c.s[size:]
 	}
-	return s[pos:], true
+	return true
+}
+
+func (c *cssCursor) readIdent() string {
+	start := c.s
+	if c.eof() || !isCSSIdentStart(c.peekByte()) {
+		return ""
+	}
+	c.nextByte()
+	for !c.eof() && isCSSIdentChar(c.peekByte()) {
+		c.nextByte()
+	}
+	return start[:len(start)-len(c.s)]
 }
 
 // skipMalformedDecl advances past a malformed declaration (or at-rule block)
-// to the start of the next declaration. Returns "" if input ends or contains
-// an unclosed comment/string/block.
-func skipMalformedDecl(s string, isAtRule bool) string {
+// to the start of the next declaration. Exhausts the cursor if the input ends
+// or contains an unclosed comment/string/block.
+func (c *cssCursor) skipMalformedDecl(isAtRule bool) {
 	var (
 		inQuote    byte
 		braceDepth int
 		parenDepth int
 	)
-	for i := 0; i < len(s); {
-		b := s[i]
+	for !c.eof() {
 		if inQuote != 0 {
-			if b == '\\' {
-				i += 2
-				continue
-			}
-			if b == inQuote {
+			switch c.nextByte() {
+			case '\\':
+				if !c.eof() {
+					c.nextByte()
+				}
+			case inQuote:
 				inQuote = 0
 			}
-			i++
 			continue
 		}
-		if b == '/' && i+1 < len(s) && s[i+1] == '*' {
-			end := strings.Index(s[i+2:], "*/")
-			if end < 0 {
-				return ""
+		if consumed, closed := c.consumeComment(); consumed {
+			if !closed {
+				return
 			}
-			i += 2 + end + 2
 			continue
 		}
-		switch b {
+		switch b := c.nextByte(); b {
 		case '"', '\'':
 			inQuote = b
 		case '{':
@@ -236,7 +312,7 @@ func skipMalformedDecl(s string, isAtRule bool) string {
 			if braceDepth > 0 {
 				braceDepth--
 				if isAtRule && braceDepth == 0 && parenDepth == 0 {
-					return s[i+1:]
+					return
 				}
 			}
 		case '(':
@@ -247,84 +323,76 @@ func skipMalformedDecl(s string, isAtRule bool) string {
 			}
 		case ';':
 			if braceDepth == 0 && parenDepth == 0 {
-				return s[i+1:]
+				return
 			}
 		}
-		i++
 	}
-	return ""
 }
 
 // parsePrio parses the text after '!' up to ';' or EOF.
-// Returns valid == true if it matches "important" (case-insensitively) with
-// only optional whitespace/comments around it.
-func parsePrio(s string) (rem string, valid bool) {
-	s, ok := skipSpaceAndComments(s)
-	if !ok {
-		return "", false
+// Returns true if it matches "important" (case-insensitively) with only
+// optional whitespace/comments around it.
+func (c *cssCursor) parsePrio() bool {
+	if !c.skipSpaceAndComments() {
+		return false
 	}
-	const kw = "important"
-	if len(s) < len(kw) || !strings.EqualFold(s[:len(kw)], kw) {
-		return skipMalformedDecl(s, false), false
+	if !c.consumePrefixFold("important") {
+		c.skipMalformedDecl(false)
+		return false
 	}
-	s = s[len(kw):]
-	s, ok = skipSpaceAndComments(s)
-	if !ok {
-		return "", false
+	if !c.skipSpaceAndComments() {
+		return false
 	}
-	if s == "" {
-		return "", true
+	if c.eof() || c.consumePrefix(";") {
+		return true
 	}
-	if s[0] == ';' {
-		return s[1:], true
-	}
-	return skipMalformedDecl(s, false), false
+	c.skipMalformedDecl(false)
+	return false
 }
 
 // parseExpr parses the expression (and optional !important) after ':'.
-func parseExpr(s string) (expr string, important bool, rem string, valid bool) {
+func (c *cssCursor) parseExpr() (expr string, important bool, valid bool) {
 	var (
 		sb         strings.Builder
 		inQuote    byte
 		parenDepth int
-		pos        int
 	)
-	for pos < len(s) {
+	for !c.eof() {
 		if inQuote != 0 {
-			r, size := utf8.DecodeRuneInString(s[pos:])
-			if size == 0 {
-				return "", false, "", false
+			r, ok := c.nextRune()
+			if !ok {
+				return "", false, false
 			}
-			pos += size
 			if r == rune(inQuote) {
 				inQuote = 0
 				sb.WriteRune(r)
 				continue
 			}
 			if r == '\\' || r == '\x00' || r == '\n' || r == '\r' || r == '\f' || r == ';' || r == '!' {
-				return "", false, skipMalformedDecl(s[pos:], false), false
+				c.skipMalformedDecl(false)
+				return "", false, false
 			}
 			sb.WriteRune(r)
 			continue
 		}
 
-		if s[pos] == '/' && pos+1 < len(s) && s[pos+1] == '*' {
-			end := strings.Index(s[pos+2:], "*/")
-			if end < 0 {
-				return "", false, "", false
+		if consumed, closed := c.consumeComment(); consumed {
+			if !closed {
+				return "", false, false
 			}
 			// Replace comments with a single space so comments cannot fuse
 			// adjacent tokens into a different token (e.g. u/**/rl(...)).
 			sb.WriteByte(' ')
-			pos += 2 + end + 2
 			continue
 		}
 
-		r, size := utf8.DecodeRuneInString(s[pos:])
-		if size == 0 {
-			break
+		// Peek first so '{' remains visible to skipMalformedDecl.
+		r, _ := c.peekRune()
+		if r == '\\' || r == '\x00' || r == '{' || r == '}' || r == '@' {
+			c.skipMalformedDecl(false)
+			return "", false, false
 		}
-		pos += size
+		r, _ = c.nextRune()
 		switch {
 		case r == '"' || r == '\'':
 			inQuote = byte(r)
@@ -334,80 +402,69 @@ func parseExpr(s string) (expr string, important bool, rem string, valid bool) {
 			sb.WriteRune(r)
 		case r == ')':
 			if parenDepth == 0 {
-				return "", false, skipMalformedDecl(s[pos:], false), false
+				c.skipMalformedDecl(false)
+				return "", false, false
 			}
 			parenDepth--
 			sb.WriteRune(r)
-		case r == '\\' || r == '\x00' || r == '{' || r == '}' || r == '@':
-			return "", false, skipMalformedDecl(s[pos-size:], false), false
 		case r < 0x20 && r != '\t' && r != '\n' && r != '\r' && r != '\f':
-			return "", false, skipMalformedDecl(s[pos:], false), false
+			c.skipMalformedDecl(false)
+			return "", false, false
 		case r == ';':
 			if parenDepth != 0 {
-				return "", false, s[pos:], false
+				return "", false, false
 			}
 			expr = strings.TrimSpace(sb.String())
-			return expr, false, s[pos:], expr != ""
+			return expr, false, expr != ""
 		case r == '!':
 			if parenDepth != 0 {
-				return "", false, skipMalformedDecl(s[pos:], false), false
+				c.skipMalformedDecl(false)
+				return "", false, false
 			}
-			rem, ok := parsePrio(s[pos:])
-			if !ok {
-				return "", false, rem, false
+			if !c.parsePrio() {
+				return "", false, false
 			}
 			expr = strings.TrimSpace(sb.String())
-			return expr, true, rem, expr != ""
+			return expr, true, expr != ""
 		default:
 			sb.WriteRune(r)
 		}
 	}
 	if inQuote != 0 || parenDepth != 0 {
-		return "", false, "", false
+		return "", false, false
 	}
 	expr = strings.TrimSpace(sb.String())
-	return expr, false, "", expr != ""
+	return expr, false, expr != ""
 }
 
 func tokenizeStyleAttr(val string) iter.Seq[StyleToken] {
 	return func(yield func(StyleToken) bool) {
-		s := val
-		for len(s) > 0 {
-			var ok bool
-			s, ok = skipSpaceAndComments(s)
-			if !ok || len(s) == 0 {
+		c := &cssCursor{s: val}
+		for !c.eof() {
+			if !c.skipSpaceAndComments() || c.eof() {
 				return
 			}
-			if s[0] == ';' {
-				s = s[1:]
+			if c.consumePrefix(";") {
 				continue
 			}
-			if s[0] == '@' {
-				s = skipMalformedDecl(s, true)
+			if c.hasPrefix("@") {
+				c.skipMalformedDecl(true)
 				continue
 			}
-			if !isCSSIdentStart(s[0]) {
-				s = skipMalformedDecl(s, false)
+			ident := c.readIdent()
+			if ident == "" {
+				c.skipMalformedDecl(false)
 				continue
 			}
-			end := 1
-			for end < len(s) && isCSSIdentChar(s[end]) {
-				end++
-			}
-			prop := strings.ToLower(s[:end])
-			rest, ok := skipSpaceAndComments(s[end:])
-			if !ok {
+			prop := strings.ToLower(ident)
+			if !c.skipSpaceAndComments() || c.eof() {
 				return
 			}
-			if len(rest) == 0 {
-				return
-			}
-			if rest[0] != ':' {
-				s = skipMalformedDecl(rest, false)
+			if !c.consumePrefix(":") {
+				c.skipMalformedDecl(false)
 				continue
 			}
-			expr, important, next, valid := parseExpr(rest[1:])
-			s = next
+			expr, important, valid := c.parseExpr()
 			if !valid {
 				continue
 			}

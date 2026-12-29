@@ -223,4 +223,48 @@ func TestEdgeCases(t *testing.T) {
 	check(t, r, "   ", true)
 }
 
-// TODO Add tests to cover CombineEager
+func TestNonNegativeInteger(t *testing.T) {
+	tst.Go(t)
+	m := match.NonNegativeInteger()
+	check(t, m, "0", true)
+	check(t, m, "42", true)
+	check(t, m, "999999999999999999999", true)
+	check(t, m, "", false)
+	check(t, m, "-1", false)
+	check(t, m, "+1", false)
+	check(t, m, "1.5", false)
+	check(t, m, "abc", false)
+	check(t, m, "Ⅻ", false)
+}
+
+func TestCombineEager(t *testing.T) {
+	tst.Go(t)
+	numOrPct := match.CombineEager(match.NonNegativeInteger(), match.Exact("%"))
+	check(t, numOrPct, "100", true)
+	check(t, numOrPct, "100%", true)
+	check(t, numOrPct, "100px", false)
+	check(t, numOrPct, "100%extra", false)
+	check(t, numOrPct, "%", false)
+	check(t, numOrPct, "", false)
+
+	date := match.CombineEager(
+		match.ASCIISetNumbers().StepBetween(4, 4),
+		match.Combine(match.Exact("-"), match.IntegerBetween(1, 12)),
+		match.Combine(match.Exact("-"), match.IntegerBetween(1, 31)),
+	)
+	check(t, date, "2026", true)
+	check(t, date, "2026-12", true)
+	check(t, date, "2026-12-29", true)
+	check(t, date, "2026-", false)
+	check(t, date, "2026-13", false)
+	check(t, date, "2026-12-32", false)
+	check(t, date, "2026/12/29", false)
+	check(t, date, "2026-12-29-extra", false)
+
+	// Stops immediately when an initial step succeeds and leaves empty remainder.
+	optFirst := match.CombineEager(match.OptSpace(), match.Exact("a"))
+	check(t, optFirst, "", true)
+	check(t, optFirst, "   ", true)
+	check(t, optFirst, "  a", true)
+	check(t, optFirst, "  b", false)
+}

@@ -92,11 +92,13 @@ func TestMatch(t *testing.T) {
 	})
 
 	t.Run("number or percent", func(t *testing.T) {
+		check(t, true, attr.NumberOrPercent, "0")
 		check(t, true, attr.NumberOrPercent, "100")
 		check(t, true, attr.NumberOrPercent, "100%")
+		check(t, true, attr.NumberOrPercent, "999999999")
 		check(t, false, attr.NumberOrPercent, "%")
 		check(t, false, attr.NumberOrPercent, "-10")
-		check(t, false, attr.NumberOrPercent, "999999999")
+		check(t, false, attr.NumberOrPercent, "+10")
 	})
 
 	t.Run("list type", func(t *testing.T) {

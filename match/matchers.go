@@ -51,6 +51,15 @@ func readInt(s string) (advance int, ok bool) {
 	return advance, ok
 }
 
+// NonNegativeInteger consumes a non-negative ASCII integer (one or more digits 0-9).
+//
+// It does not allow signs, decimal points, exponential notation, or non-ASCII numerals.
+//
+//	/[0-9]+/
+func NonNegativeInteger() Step { return nonNegativeInteger }
+
+var nonNegativeInteger = ASCIISetNumbers().Step()
+
 // IntegerBetween is like [Integer], but only matches if the number is between the two values,
 // edges included.
 //
