@@ -253,6 +253,101 @@ func TestUGCHighRegressions(t *testing.T) {
 		tst.Is(`<meter value="0.5"></meter>`, ugcp.SanitizeString(`<meter value="0.5"></meter>`), t)
 		tst.Is(`<meter></meter>`, ugcp.SanitizeString(`<meter value="Ⅻ"></meter>`), t)
 	})
+
+	t.Run("AddIFrameSandbox and AddAttributeCrossOrigin fail closed regardless of call order", func(t *testing.T) {
+		p := &sanitize.Policy{
+			Allow: sanitize.Filter{},
+			URIs:  policies.NewURIs(),
+		}
+		// Called BEFORE adding tags to p.Allow.
+		policies.AddIFrameSandbox(p)
+		policies.AddAttributeCrossOrigin(p)
+		// Tags are NOT enabled merely by calling modifier helpers.
+		tst.Is(``, p.SanitizeString(`<iframe src="https://example.com"></iframe><img src="https://example.com/a.png">`), t)
+
+		// Now enable tags without mentioning "sandbox" or "crossorigin".
+		p.Allow["iframe"] = map[sanitize.AttributeName]sanitize.AttributeFilter{"src": nil}
+		p.Allow["img"] = map[sanitize.AttributeName]sanitize.AttributeFilter{"src": nil}
+		tst.Is(`<iframe src="https://example.com" sandbox=""></iframe><img src="https://example.com/a.png" crossorigin="anonymous"/>`,
+			p.SanitizeString(`<iframe src="https://example.com"></iframe><img src="https://example.com/a.png">`), t)
+
+		// Tightening sandbox when an older sandbox filter already existed must not strip sandbox.
+		p2 := &sanitize.Policy{
+			Allow: sanitize.Filter{
+				"iframe": {
+					"src":     nil,
+					"sandbox": func(v string) bool { return v == "allow-forms" },
+				},
+			},
+			URIs: policies.NewURIs(),
+		}
+		policies.AddIFrameSandbox(p2)
+		tst.Is(`<iframe src="https://example.com" sandbox=""></iframe>`,
+			p2.SanitizeString(`<iframe src="https://example.com" sandbox="allow-forms"></iframe>`), t)
+	})
+
+	t.Run("AddAttributeRel with custom values and AddAttributeTarget on mailto", func(t *testing.T) {
+		p := policies.UserGeneratedContent()
+		policies.AddAttributeRel(p, "custom-rel")
+		tst.Is(`<a href="https://example.com" rel="nofollow noreferrer ugc custom-rel" target="_blank">x</a>`,
+			p.SanitizeString(`<a href="https://example.com" rel="opener">x</a>`), t)
+		// mailto: links must not get target="_blank".
+		tst.Is(`<a href="mailto:user@example.com" rel="nofollow noreferrer ugc custom-rel">mail</a>`,
+			p.SanitizeString(`<a href="mailto:user@example.com">mail</a>`), t)
+	})
+
+	t.Run("PrefixIDs covers all DOM-clobbering name tags and underscore prefixes", func(t *testing.T) {
+		p := &sanitize.Policy{
+			Allow: sanitize.Filter{
+				"a":      {"name": nil},
+				"img":    {"src": nil, "name": nil},
+				"form":   {"name": nil},
+				"iframe": {"src": nil, "name": nil},
+				"object": {"name": nil},
+				"embed":  {"name": nil},
+			},
+			URIs: policies.NewURIs(),
+		}
+		policies.PrefixIDs(p, "uc_")
+		got := p.SanitizeString(`<a name="loc">a</a><img src="https://example.com/a.png" name="cookie"><form name="f"></form><iframe src="https://example.com" name="fr"></iframe><object name="o"></object><embed name="e">`)
+		tst.Is(`<a name="uc_loc">a</a><img src="https://example.com/a.png" name="uc_cookie"/><form name="uc_f"></form><iframe src="https://example.com" name="uc_fr"></iframe><object name="uc_o"></object><embed name="uc_e"/>`, got, t)
+
+		// Underscore prefix must remain compatible with UserGeneratedContent map.name and td.headers.
+		u := policies.UserGeneratedContent()
+		u.ModifyAttributes = nil
+		policies.PrefixIDs(u, "uc_")
+		got = u.SanitizeString(`<map name="m1"></map><table><tbody><tr><td headers="h1">x</td></tr></tbody></table>`)
+		tst.Is(`<map name="uc_m1"></map><table><tbody><tr><td headers="uc_h1">x</td></tr></tbody></table>`, got, t)
+	})
+
+	t.Run("modifier helpers handle nil policy without panicking", func(t *testing.T) {
+		policies.AddIFrameSandbox(nil)
+		policies.AddAttributeCrossOrigin(nil)
+		policies.AddAttributeTarget(nil)
+		policies.AddAttributeRel(nil)
+		policies.PrefixIDs(nil, "x-")
+	})
+
+	t.Run("table span attributes reject negative and unbounded integers", func(t *testing.T) {
+		tst.Is(`<table><tbody><tr><td colspan="2" rowspan="3">x</td></tr></tbody></table>`,
+			ugcp.SanitizeString(`<table><tbody><tr><td colspan="2" rowspan="3">x</td></tr></tbody></table>`), t)
+		tst.Is(`<table><tbody><tr><td>x</td></tr></tbody></table>`,
+			ugcp.SanitizeString(`<table><tbody><tr><td colspan="-1" rowspan="999999">x</td></tr></tbody></table>`), t)
+	})
+
+	t.Run("Allow* builder functions return fresh independent maps", func(t *testing.T) {
+		a := policies.AllowImages()
+		a["img"]["extra"] = nil
+		b := policies.AllowImages()
+		_, leaked := b["img"]["extra"]
+		tst.Is(false, leaked, t)
+
+		r1 := policies.DefaultRemove()
+		delete(r1, "script")
+		r2 := policies.DefaultRemove()
+		_, hasScript := r2["script"]
+		tst.Is(true, hasScript, t)
+	})
 }
 
 func BenchmarkUGC_Sanitize(b *testing.B) {

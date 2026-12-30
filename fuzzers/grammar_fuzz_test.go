@@ -1,7 +1,6 @@
 package fuzzers
 
 import (
-	"maps"
 	"strings"
 	"testing"
 
@@ -291,28 +290,20 @@ var grammarRichPolicy, grammarRichSandbox = func() (*sanitize.Policy, string) {
 	}
 	policies.AddIFrameSandbox(p, policies.SandboxAllowForms)
 
-	// Clone the global attributes map so we don't mutate policies.AllowGlobalStandard.
-	globalAttrs := maps.Clone(p.Allow[sanitize.AllTags])
-	globalAttrs["style"] = nil
-	p.Allow[sanitize.AllTags] = globalAttrs
 	safeColor := match.WordsToLower("red", "green", "blue", "black", "white").Matcher()
 	safeSize := match.Combine(match.IntegerBetween(8, 72), match.Exact("px")).Matcher()
-	p.ModifyAttributes.Add(sanitize.Modifier{
-		sanitize.AllTags: {
-			sanitize.StyleAttribute(func(_ sanitize.TagName, st sanitize.StyleToken) bool {
-				if st.Important {
-					return false
-				}
-				switch st.Property {
-				case "color":
-					return safeColor(st.Expression)
-				case "font-size":
-					return safeSize(st.Expression)
-				}
-				return false
-			}),
-		},
-	})
+	p.Style = func(_ sanitize.TagName, st sanitize.StyleToken) bool {
+		if st.Important {
+			return false
+		}
+		switch st.Property {
+		case "color":
+			return safeColor(st.Expression)
+		case "font-size":
+			return safeSize(st.Expression)
+		}
+		return false
+	}
 	return p, string(policies.SandboxAllowForms)
 }()
 

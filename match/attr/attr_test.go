@@ -34,9 +34,12 @@ func TestMatch(t *testing.T) {
 		check(t, false, attr.FreeText, "<script>")
 		check(t, false, attr.FreeText, "foo & bar")
 		check(t, false, attr.FreeText, `"quote"`)
+		check(t, false, attr.FreeText, "hello\u202eworld")
+		check(t, false, attr.FreeText, "hello\x00world")
 	})
 	t.Run("name", func(t *testing.T) {
 		check(t, true, attr.Name, "my-element-123")
+		check(t, true, attr.Name, "uc_my_element")
 		check(t, false, attr.Name, "my element")
 		check(t, false, attr.Name, "foo&bar")
 	})
@@ -49,7 +52,7 @@ func TestMatch(t *testing.T) {
 		check(t, false, attr.Coords, ",")
 	})
 	t.Run("space-separated-tokens", func(t *testing.T) {
-		check(t, true, attr.SpaceSeparatedTokens, "foo bar baz-123")
+		check(t, true, attr.SpaceSeparatedTokens, "foo bar baz-123 uc_h1")
 		check(t, false, attr.SpaceSeparatedTokens, "foo & bar")
 	})
 	t.Run("rel", func(t *testing.T) {
@@ -84,6 +87,8 @@ func TestMatch(t *testing.T) {
 		check(t, true, attr.TimeISO8601, "2023-10-27T10:30:00.123+02:00")
 		check(t, false, attr.TimeISO8601, "2023/10/27")
 		check(t, false, attr.TimeISO8601, "10:30:00")
+		check(t, false, attr.TimeISO8601, "2023-+10-+27")
+		check(t, false, attr.TimeISO8601, "2023-10-27T10:30:00.ⅫZ")
 	})
 	t.Run("open", func(t *testing.T) {
 		check(t, true, attr.Open, "open")

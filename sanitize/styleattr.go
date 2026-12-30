@@ -15,93 +15,88 @@ type StyleFilter func(tag TagName, style StyleToken) (keep bool)
 
 // StyleAttribute is a helper to create attribute modifiers that sanitize the "style"
 // attribute, scanning each token and allowing for fine-grained filtering on style
-// properties.
+// properties and expressions.
 //
-// # Full Example: Allow specific properties on specific tags.
+// For most policies, prefer setting [Policy.Style] directly instead of combining
+// StyleAttribute with "style": nil in [Policy.Allow], so the policy fails closed
+// even if modifiers are omitted or reordered.
+//
+// Always validate [StyleToken.Expression] in addition to [StyleToken.Property]
+// to prevent UI redressing, overlay clickjacking, and rendering DoS.
+//
+// # Example using Policy.Style:
 //
 //	p := &sanitize.Policy{
-//		Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
-//			"b":              nil,
-//			"u":              nil,
-//			sanitize.AllTags: {"style": nil}, // "style" must be allowed for this to work.
-//			// [...] Rest of the policy
+//		Allow: sanitize.Filter{
+//			"b": nil,
+//			"u": nil,
 //		},
-//		ModifyAttributes: map[sanitize.TagName][]sanitize.AttributeModifier{
-//			sanitize.AllTags: {
-//				sanitize.StyleAttribute(func(tag sanitize.TagName, style sanitize.StyleToken) (keep bool) {
-//					switch tag {
-//					case "u", "b":
-//						// Allow "color" and "font-size" on tag "u" and "b".
-//						switch style.Property {
-//						case "color", "font-size":
-//							return true
-//						}
-//					}
-//					return false
-//				}),
-//			},
-//		},
-//	}
-//
-// # Example: Allow properties on all tags, but only if not important.
-//
-//	sanitize.StyleAttribute(func(tag sanitize.TagName, style sanitize.StyleToken) (keep bool) {
-//		if style.Important {
+//		Style: func(tag sanitize.TagName, style sanitize.StyleToken) (keep bool) {
+//			if style.Important {
+//				return false
+//			}
+//			switch style.Property {
+//			case "color":
+//				return style.Expression == "red" || style.Expression == "blue"
+//			}
 //			return false
-//		}
-//		switch style.Property {
-//		case "font-size":
-//			return true
-//		// [...] Rest of the allowlist.
-//		}
-//		return false
+//		},
 //	}
 func StyleAttribute(sf StyleFilter) AttributeModifier {
 	return func(tag TagName, attrs *[]html.Attribute) {
-		pos := -1
-		for i, a := range *attrs {
-			if a.Namespace != "" || a.Key != "style" {
+		sanitizeStyleAttr(tag, attrs, sf)
+	}
+}
+
+func sanitizeStyleAttr(tag TagName, attrs *[]html.Attribute, sf StyleFilter) {
+	pos := -1
+	for i, a := range *attrs {
+		if a.Namespace != "" || a.Key != "style" {
+			continue
+		}
+		pos = i
+		break
+	}
+	if pos == -1 {
+		return
+	}
+
+	// Drop any duplicate style attributes (keeping only the first)
+	// in case this modifier is invoked directly before deduplication.
+	if pos+1 < len(*attrs) {
+		rest := slices.DeleteFunc((*attrs)[pos+1:], func(a html.Attribute) bool {
+			return a.Namespace == "" && a.Key == "style"
+		})
+		*attrs = (*attrs)[:pos+1+len(rest)]
+	}
+
+	if sf == nil {
+		(*attrs) = slices.Delete((*attrs), pos, pos+1)
+		return
+	}
+
+	style := &(*attrs)[pos]
+	style.Val = serializeStyle(func(yield func(StyleToken) bool) {
+		for tok := range tokenizeStyleAttr(style.Val) {
+			if isUnsafeStyleToken(tok) {
 				continue
 			}
-			pos = i
-			break
-		}
-		if pos == -1 {
-			return
-		}
-
-		// Drop any duplicate style attributes (keeping only the first)
-		// in case this modifier is invoked directly before deduplication.
-		if pos+1 < len(*attrs) {
-			rest := slices.DeleteFunc((*attrs)[pos+1:], func(a html.Attribute) bool {
-				return a.Namespace == "" && a.Key == "style"
-			})
-			*attrs = (*attrs)[:pos+1+len(rest)]
-		}
-
-		style := &(*attrs)[pos]
-		style.Val = serializeStyle(func(yield func(StyleToken) bool) {
-			for tok := range tokenizeStyleAttr(style.Val) {
-				if isUnsafeStyleToken(tok) {
-					continue
-				}
-				if !sf(tag, tok) {
-					continue
-				}
-				if !yield(tok) {
-					return
-				}
+			if !sf(tag, tok) {
+				continue
 			}
-		})
-		if style.Val == "" {
-			(*attrs) = slices.Delete((*attrs), pos, pos+1)
+			if !yield(tok) {
+				return
+			}
 		}
+	})
+	if style.Val == "" {
+		(*attrs) = slices.Delete((*attrs), pos, pos+1)
 	}
 }
 
 func isUnsafeStyleToken(tok StyleToken) bool {
 	switch tok.Property {
-	case "behavior", "-moz-binding":
+	case "behavior", "-ms-behavior", "-moz-binding", "binding", "-o-link", "-o-link-source":
 		return true
 	}
 	low := strings.ToLower(tok.Expression)
@@ -109,6 +104,9 @@ func isUnsafeStyleToken(tok StyleToken) bool {
 		"url(",
 		"image-set(",
 		"-webkit-image-set(",
+		"image(",
+		"src(",
+		"attr(",
 		"expression(",
 		"javascript:",
 		"vbscript:",
@@ -280,11 +278,11 @@ func (c *cssCursor) readIdent() string {
 // to the start of the next declaration. Exhausts the cursor if the input ends
 // or contains an unclosed comment/string/block.
 func (c *cssCursor) skipMalformedDecl(isAtRule bool) {
-	var (
-		inQuote    byte
-		braceDepth int
-		parenDepth int
-	)
+	c.skipMalformedDeclFrom(isAtRule, 0, 0)
+}
+
+func (c *cssCursor) skipMalformedDeclFrom(isAtRule bool, inQuote byte, parenDepth int) {
+	var braceDepth int
 	for !c.eof() {
 		if inQuote != 0 {
 			switch c.nextByte() {
@@ -292,7 +290,7 @@ func (c *cssCursor) skipMalformedDecl(isAtRule bool) {
 				if !c.eof() {
 					c.nextByte()
 				}
-			case inQuote:
+			case inQuote, '\n', '\r', '\f':
 				inQuote = 0
 			}
 			continue
@@ -368,8 +366,20 @@ func (c *cssCursor) parseExpr() (expr string, important bool, valid bool) {
 				sb.WriteRune(r)
 				continue
 			}
-			if r == '\\' || r == '\x00' || r == '\n' || r == '\r' || r == '\f' || r == ';' || r == '!' {
-				c.skipMalformedDecl(false)
+			if r == '\n' || r == '\r' || r == '\f' {
+				// Unescaped newline terminates a CSS string token.
+				c.skipMalformedDeclFrom(false, 0, parenDepth)
+				return "", false, false
+			}
+			if r == '\\' {
+				if !c.eof() {
+					c.nextByte()
+				}
+				c.skipMalformedDeclFrom(false, inQuote, parenDepth)
+				return "", false, false
+			}
+			if r == '\x00' || r < 0x20 || r == 0x7f || r == ';' || r == '!' {
+				c.skipMalformedDeclFrom(false, inQuote, parenDepth)
 				return "", false, false
 			}
 			sb.WriteRune(r)
@@ -389,7 +399,7 @@ func (c *cssCursor) parseExpr() (expr string, important bool, valid bool) {
 		// Peek first so '{' remains visible to skipMalformedDecl.
 		r, _ := c.peekRune()
 		if r == '\\' || r == '\x00' || r == '{' || r == '}' || r == '@' {
-			c.skipMalformedDecl(false)
+			c.skipMalformedDeclFrom(false, 0, parenDepth)
 			return "", false, false
 		}
 		r, _ = c.nextRune()
@@ -402,23 +412,24 @@ func (c *cssCursor) parseExpr() (expr string, important bool, valid bool) {
 			sb.WriteRune(r)
 		case r == ')':
 			if parenDepth == 0 {
-				c.skipMalformedDecl(false)
+				c.skipMalformedDeclFrom(false, 0, 0)
 				return "", false, false
 			}
 			parenDepth--
 			sb.WriteRune(r)
-		case r < 0x20 && r != '\t' && r != '\n' && r != '\r' && r != '\f':
-			c.skipMalformedDecl(false)
+		case (r < 0x20 && r != '\t' && r != '\n' && r != '\r' && r != '\f') || r == 0x7f:
+			c.skipMalformedDeclFrom(false, 0, parenDepth)
 			return "", false, false
 		case r == ';':
 			if parenDepth != 0 {
+				c.skipMalformedDeclFrom(false, 0, parenDepth)
 				return "", false, false
 			}
 			expr = strings.TrimSpace(sb.String())
 			return expr, false, expr != ""
 		case r == '!':
 			if parenDepth != 0 {
-				c.skipMalformedDecl(false)
+				c.skipMalformedDeclFrom(false, 0, parenDepth)
 				return "", false, false
 			}
 			if !c.parsePrio() {

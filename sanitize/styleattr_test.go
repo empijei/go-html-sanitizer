@@ -67,8 +67,32 @@ monospace`},
 		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="color: url(https://example.com/a)">x</span>`), t)
 		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="color: expression(1)">x</span>`), t)
 		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="background: image-set(x)">x</span>`), t)
+		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="background: image(x)">x</span>`), t)
+		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="background: src('https://example.com/a')">x</span>`), t)
+		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="color: attr(data-secret)">x</span>`), t)
 		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="behavior: x">x</span>`), t)
 		tst.Is(`<span style="color: red">x</span>`, p.SanitizeString(`<span style="color: red">x</span>`), t)
+
+		// Legacy dangerous properties must also be blocked even if accepted by filter.
+		pLegacy := &Policy{
+			Allow: Filter{"span": nil},
+			Style: func(_ TagName, _ StyleToken) bool { return true },
+		}
+		tst.Is(`<span>x</span>`, pLegacy.SanitizeString(`<span style="-ms-behavior: x; binding: y; -o-link: z; -o-link-source: w">x</span>`), t)
+	})
+
+	t.Run("malformed parens and quotes recover without smuggling inner declarations", func(t *testing.T) {
+		got := slices.Collect(tokenizeStyleAttr(`background: foo(bar; color: red); font-size: 12px`))
+		want := []StyleToken{
+			{Property: "font-size", Expression: "12px"},
+		}
+		tst.Is(want, got, t)
+
+		got = slices.Collect(tokenizeStyleAttr(`background: foo(bar! color: red); font-size: 12px`))
+		tst.Is(want, got, t)
+
+		got = slices.Collect(tokenizeStyleAttr(`font-family: "a; color: red"; font-size: 12px`))
+		tst.Is(want, got, t)
 	})
 }
 

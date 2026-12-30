@@ -153,6 +153,10 @@ func TestWordsToLower(t *testing.T) {
 	check(t, m, "FOOBAR", true)
 	check(t, m, "FooBar", true)
 	check(t, m, "baz", false)
+	// Must use ASCII-only lowercasing (reject Kelvin sign U+212A and dotted I U+0130).
+	k := match.WordsToLower("ok", "hi")
+	check(t, k, "o\u212A", false)
+	check(t, k, "h\u0130", false)
 	mt := match.WordsToLower("", "alt")
 	check(t, mt, "", true)
 	check(t, mt, "alt", true)
@@ -235,6 +239,21 @@ func TestNonNegativeInteger(t *testing.T) {
 	check(t, m, "1.5", false)
 	check(t, m, "abc", false)
 	check(t, m, "Ⅻ", false)
+}
+
+func TestNonNegativeIntBetween(t *testing.T) {
+	tst.Go(t)
+	m := match.NonNegativeIntBetween(1, 12)
+	check(t, m, "1", true)
+	check(t, m, "01", true)
+	check(t, m, "12", true)
+	check(t, m, "0", false)
+	check(t, m, "13", false)
+	check(t, m, "+1", false)
+	check(t, m, "-1", false)
+	check(t, m, "", false)
+	check(t, m, "Ⅻ", false)
+	check(t, m, "99999999999999999999999", false)
 }
 
 func TestCombineEager(t *testing.T) {

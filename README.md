@@ -137,12 +137,11 @@ var policy = &sanitize.Policy{
 	URIs: policies.NewURIs(), // Allow safe URIs
 	ModifyAttributes: sanitize.Modifier{
 		"a": {func(_ string, attrs *[]html.Attribute) {
-			// Always add a.rel with value of nofollow.
-			*attrs = append(*attrs, html.Attribute{
-				Key: "rel", Val: "nofollow",
-			})
+			// Always set a.rel to nofollow (replacing any user-supplied rel).
+			sanitize.SetAttribute(attrs, "rel", "nofollow")
 		}},
 	},
+	Remove: policies.DefaultRemove(), // Discard script, style, template, foreign subtrees, etc.
 }
 
 func Example(){
@@ -157,32 +156,33 @@ Please see the full policy documentation [on pkg.go.dev](https://pkg.go.dev/gith
 
 ### Style Attribute Sanitization
 
-This library provides a unique `StyleAttribute` modifier that tokenizes CSS and allows fine-grained filtering:
+This library provides a first-class `Policy.Style` filter (as well as the `StyleAttribute` modifier) that tokenizes CSS and allows fine-grained filtering on both property names and expressions without putting `"style": nil` in `Policy.Allow`:
 
 ```go
-myStyleModifier := sanitize.StyleAttribute(func(tag sanitize.TagName, style sanitize.StyleToken) (keep bool) {
-    if style.Important {
-        return false // Disallow !important
-    }
-    switch style.Property {
-    case "color", "font-size":
-        return true // Only allow specific properties
-    }
-    return false
-})
+safeColor := match.WordsToLower("red", "green", "blue", "black", "white").Matcher()
+safeSize := match.Combine(match.IntegerBetween(8, 72), match.Exact("px")).Matcher()
 
 p := &sanitize.Policy{
 	Allow: sanitize.Filter{
-		sanitize.AllTags: {"style": nil}, // Allow all style attributes.
+		"span": nil,
 	},
-	ModifyAttributes: sanitize.Modifier{
-        // Modify all style attributes with our modifier.
-		sanitize.AllTags: { myStyleModifier },
+	Style: func(tag sanitize.TagName, style sanitize.StyleToken) (keep bool) {
+		if style.Important {
+			return false // Disallow !important
+		}
+		switch style.Property {
+		case "color":
+			return safeColor(style.Expression)
+		case "font-size":
+			return safeSize(style.Expression)
+		}
+		return false
 	},
+	Remove: policies.DefaultRemove(),
 }
 ```
 
-Please see the full policy documentation [on pkg.go.dev](https://pkg.go.dev/github.com/empijei/go-html-sanitizer/sanitize#StyleAttribute).
+Always validate `style.Expression` in addition to `style.Property` to prevent UI redressing, clickjacking overlays, or rendering DoS. Please see the full policy documentation [on pkg.go.dev](https://pkg.go.dev/github.com/empijei/go-html-sanitizer/sanitize#Policy).
 
 ### Inspection and Error Handling
 
@@ -206,12 +206,15 @@ This library is designed to protect against Cross-Site Scripting (XSS) and other
 1.  **DOM-based Parsing**: It uses `golang.org/x/net/html` to parse HTML into a DOM tree. This eliminates "mutation XSS" (mXSS) caused by differences between how a sanitizer and a browser parse HTML or content injection due to unbalanced tags.
 2.  **Strict Allowlisting**: By default, everything is forbidden. You must explicitly allow tags and attributes.
 3.  **URI Validation**: It provides helpers to ensure `href`, `src`, and other URI-containing attributes use safe protocols (e.g., forbidding `javascript:` or `http:`).
-4.  **Attribute Normalization**: It removes duplicated attributes, prefixes user-supplied IDs (`user-content-`) in `UserGeneratedContent()` to prevent DOM clobbering, and can automatically add security-hardening attributes like `rel="nofollow noreferrer ugc"`.
-5.  **Namespace Isolation**: Foreign-content subtrees (`<svg>`, `<math>`) are dropped rather than promoted into the HTML namespace.
+4.  **Attribute Normalization**: It removes duplicated attributes, prefixes user-supplied IDs and DOM-clobbering `name` attributes (`user-content-`) in `UserGeneratedContent()` to prevent DOM clobbering, and can automatically add security-hardening attributes like `rel="nofollow noreferrer ugc"`.
+5.  **Namespace & Rawtext Isolation**: Foreign-content subtrees (`<svg>`, `<math>`) are dropped rather than promoted into the HTML namespace, literal-child rawtext elements strip their children when allowed, and `<plaintext>` is never emitted.
+6.  **Depth Limiting**: DOM traversal is iterative and enforces `Policy.MaxDepth` (defaulting to `sanitize.DefaultMaxDepth`) to prevent stack exhaustion from deeply nested inputs.
 
 **Embedding Context**: Sanitization always parses inputs as an HTML fragment in a `<body>` context. The sanitized output is only safe to embed directly as HTML children inside a standard `<body>` flow container (such as `<div>` or `<span>`). Do **not** embed sanitized output inside HTML attributes, `<svg>`, `<math>`, `<table>`, `<select>`, `<script>`, `<style>`, `<textarea>`, `<title>`, or `<noscript>` elements.
 
-**Note**: This library does not protect against Denial of Service (DoS) attacks via extremely large inputs. You should always limit the size of the input you pass to the sanitizer.
+**Relative URLs & Same-Origin Cookies**: `policies.NewURIs()` allows relative URLs by default (`BlockRelative: false`). Note that `crossorigin="anonymous"` uses Fetch credentials mode `same-origin`, so browsers still send cookies on same-origin requests (e.g. `<img src="/logout">`). Set `BlockRelative = true` (and restrict hosts in `AllowSchemes`) if your application has GET endpoints with side effects on the same origin.
+
+**Note**: While `Policy.MaxDepth` prevents deep-nesting stack exhaustion, this library does not limit total input size. Always bound the size of untrusted inputs (e.g. with `io.LimitReader` or `http.MaxBytesReader`) before passing them to the sanitizer.
 
 ## Comparison
 

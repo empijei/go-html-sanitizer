@@ -12,31 +12,62 @@ import (
 )
 
 // ensureAttrAllowed ensures that if tag is already enabled in p.Allow,
-// the attribute is allowed so that filterAttributes will not silently strip an
-// attribute injected by a security-enforcing modifier.
-func ensureAttrAllowed(p *sanitize.Policy, tag sanitize.TagName, attrName sanitize.AttributeName, flt sanitize.AttributeFilter) {
+// the attribute is allowed and accepts requiredVal so filterAttributes will not
+// silently strip an attribute injected by a security-enforcing modifier.
+func ensureAttrAllowed(p *sanitize.Policy, tag sanitize.TagName, attrName sanitize.AttributeName, flt sanitize.AttributeFilter, requiredVal string) {
 	if p == nil {
 		return
 	}
-	if _, inAllow := p.Allow[tag]; !inAllow {
+	allowMap, inAllow := p.Allow[tag]
+	if !inAllow {
 		return
 	}
-	if _, ok := p.Allow[tag][attrName]; ok {
+	if match, ok := allowMap[attrName]; ok {
+		if match == nil || match(requiredVal) {
+			return
+		}
+		allowMap[attrName] = func(v string) bool {
+			return match(v) || flt(v)
+		}
 		return
 	}
-	if _, ok := p.Must[tag][attrName]; ok {
+	if match, ok := p.Must[tag][attrName]; ok {
+		if match == nil || match(requiredVal) {
+			return
+		}
+		p.Must[tag][attrName] = func(v string) bool {
+			return match(v) || flt(v)
+		}
 		return
 	}
-	if _, ok := p.Allow[sanitize.AllTags][attrName]; ok {
-		return
+	if match, ok := p.Allow[sanitize.AllTags][attrName]; ok {
+		if match == nil || match(requiredVal) {
+			return
+		}
 	}
-	if p.Allow == nil {
-		p.Allow = sanitize.Filter{}
+	if allowMap == nil {
+		allowMap = map[sanitize.AttributeName]sanitize.AttributeFilter{}
+		p.Allow[tag] = allowMap
 	}
-	if p.Allow[tag] == nil {
-		p.Allow[tag] = map[sanitize.AttributeName]sanitize.AttributeFilter{}
+	allowMap[attrName] = flt
+}
+
+// setMustAttr sets a mandatory attribute constraint on p.Must[tag][attrName]
+// (which does not implicitly allow tag) and reconciles any existing rule on
+// p.Allow[tag][attrName] so the enforced value is not stripped.
+func setMustAttr(p *sanitize.Policy, tag sanitize.TagName, attrName sanitize.AttributeName, flt sanitize.AttributeFilter) {
+	if p.Must == nil {
+		p.Must = sanitize.Filter{}
 	}
-	p.Allow[tag][attrName] = flt
+	if p.Must[tag] == nil {
+		p.Must[tag] = map[sanitize.AttributeName]sanitize.AttributeFilter{}
+	}
+	p.Must[tag][attrName] = flt
+	if allowMap, ok := p.Allow[tag]; ok && allowMap != nil {
+		if _, hasAttr := allowMap[attrName]; hasAttr {
+			allowMap[attrName] = flt
+		}
+	}
 }
 
 // SandboxValue is a value for the iframe.sandbox attribute.
@@ -75,14 +106,17 @@ const (
 
 // AddIFrameSandbox forces the sandbox value on iframes to match the specified allowlist.
 //
-// If "iframe" is already allowed in p.Allow without an explicit
-// "sandbox" attribute rule, this helper also allows "sandbox" matching the
-// configured allowlist so the attribute is not silently stripped during filtering.
+// It also registers "sandbox" in p.Must["iframe"] (which does not enable iframes
+// unless "iframe" is in p.Allow), so iframes fail closed regardless of call order
+// and can never survive without the configured sandbox attribute.
 //
 // Security warning: never combine [SandboxAllowScripts] and [SandboxAllowSameOrigin]
 // on untrusted or same-origin iframes, as the framed document can remove its own
 // sandbox attribute and escape sandboxing.
 func AddIFrameSandbox(p *sanitize.Policy, allow ...SandboxValue) {
+	if p == nil {
+		return
+	}
 	var sb strings.Builder
 	for i, v := range allow {
 		if i > 0 {
@@ -93,78 +127,52 @@ func AddIFrameSandbox(p *sanitize.Policy, allow ...SandboxValue) {
 	sbx := sb.String()
 
 	applySandbox := func(_ string, attrs *[]html.Attribute) {
-		var sandbox *html.Attribute
-	loop:
-		for i, attr := range *attrs {
-			if attr.Namespace != "" {
-				continue
-			}
-			switch attr.Key {
-			case "sandbox":
-				sandbox = &(*attrs)[i]
-				break loop
-			}
-		}
-		if sandbox != nil {
-			sandbox.Val = sbx
-			return
-		}
-		(*attrs) = append((*attrs), html.Attribute{Key: "sandbox", Val: sbx})
+		sanitize.SetAttribute(attrs, "sandbox", sbx)
 	}
 	if p.ModifyAttributes == nil {
 		p.ModifyAttributes = map[sanitize.TagName][]sanitize.AttributeModifier{}
 	}
 	p.ModifyAttributes["iframe"] = append(p.ModifyAttributes["iframe"], applySandbox)
-	ensureAttrAllowed(p, "iframe", "sandbox", match.Exact(sbx).Matcher())
+	setMustAttr(p, "iframe", "sandbox", match.Exact(sbx).Matcher())
 }
 
 // AddAttributeCrossOrigin adds the crossorigin=anonymous attribute to tags that support it.
+//
+// It also registers "crossorigin" in p.Must for those tags (without enabling the
+// tags themselves), so enabled media/resource tags fail closed regardless of call order.
 func AddAttributeCrossOrigin(p *sanitize.Policy) {
+	if p == nil {
+		return
+	}
 	add := func(_ string, attrs *[]html.Attribute) {
-		var crossOrigin *html.Attribute
-	loop:
-		for i, attr := range *attrs {
-			if attr.Namespace != "" {
-				continue
-			}
-			switch attr.Key {
-			case "crossorigin":
-				crossOrigin = &(*attrs)[i]
-				break loop
-			}
-		}
-		if crossOrigin == nil {
-			(*attrs) = append((*attrs), html.Attribute{Key: "crossorigin", Val: "anonymous"})
-			return
-		}
-		crossOrigin.Val = "anonymous"
+		sanitize.SetAttribute(attrs, "crossorigin", "anonymous")
 	}
 	addCrossOriginMap := map[sanitize.TagName][]sanitize.AttributeModifier{
 		"audio": {add}, "img": {add}, "link": {add}, "script": {add}, "video": {add},
 	}
 	p.ModifyAttributes.Add(addCrossOriginMap)
 	for tag := range addCrossOriginMap {
-		ensureAttrAllowed(p, tag, "crossorigin", anon)
+		setMustAttr(p, tag, "crossorigin", anon)
 	}
 }
 
-// AddAttributeTarget adds the target=_blank attribute to tags that support it.
+// AddAttributeTarget adds the target=_blank attribute to tags with external URLs.
+//
+// Call AddAttributeTarget after enabling the relevant tags ("a", "area", "link")
+// in p.Allow so that "target" is automatically allowed on those tags.
 func AddAttributeTarget(p *sanitize.Policy) {
+	if p == nil {
+		return
+	}
 	add := func(_ string, attrs *[]html.Attribute) {
-		var href, target *html.Attribute
+		var href *html.Attribute
 		for i, attr := range *attrs {
 			if attr.Namespace != "" {
 				continue
 			}
-			switch attr.Key {
-			case "target":
-				if target == nil {
-					target = &(*attrs)[i]
-				}
-			case "href":
-				if href == nil {
-					href = &(*attrs)[i]
-				}
+			if attr.Key == "href" {
+				href = &(*attrs)[i]
+				break
 			}
 		}
 		if href == nil {
@@ -174,21 +182,19 @@ func AddAttributeTarget(p *sanitize.Policy) {
 		if err != nil {
 			return
 		}
-		if !u.IsAbs() && u.Host == "" {
+		// Only open URLs with a network host (e.g. https://...) in a new tab;
+		// skip relative URLs and non-host schemes like mailto:.
+		if u.Host == "" {
 			return
 		}
-		if target == nil {
-			(*attrs) = append((*attrs), html.Attribute{Key: "target", Val: "_blank"})
-			return
-		}
-		target.Val = "_blank"
+		sanitize.SetAttribute(attrs, "target", "_blank")
 	}
 	addTargetMap := map[sanitize.TagName][]sanitize.AttributeModifier{
 		"a": {add}, "area": {add}, "link": {add},
 	}
 	p.ModifyAttributes.Add(addTargetMap)
 	for tag := range addTargetMap {
-		ensureAttrAllowed(p, tag, "target", blank)
+		ensureAttrAllowed(p, tag, "target", blank, "_blank")
 	}
 }
 
@@ -196,7 +202,13 @@ var defaultRels = []string{"nofollow", "noreferrer", "ugc"}
 
 // AddAttributeRel adds the rel attribute to tags that support it.
 // Passing no arguments adds a safe set of defaults.
+//
+// Call AddAttributeRel after enabling the relevant tags ("a", "area", "base",
+// "link") in p.Allow so that "rel" is automatically allowed on those tags.
 func AddAttributeRel(p *sanitize.Policy, vals ...string) {
+	if p == nil {
+		return
+	}
 	if len(vals) == 0 {
 		vals = defaultRels
 	}
@@ -232,15 +244,8 @@ func AddAttributeRel(p *sanitize.Policy, vals ...string) {
 		if href == nil {
 			return
 		}
-		if rel == nil {
-			(*attrs) = append((*attrs), html.Attribute{
-				Key: "rel",
-				Val: prebuilt,
-			})
-			return
-		}
-		if rel.Val == "" {
-			rel.Val = prebuilt
+		if rel == nil || rel.Val == "" {
+			sanitize.SetAttribute(attrs, "rel", prebuilt)
 			return
 		}
 
@@ -281,18 +286,44 @@ func AddAttributeRel(p *sanitize.Policy, vals ...string) {
 		if relFilter != nil && !relFilter(rebuilt) {
 			rebuilt = prebuilt
 		}
-		rel.Val = rebuilt
+		sanitize.SetAttribute(attrs, "rel", rebuilt)
 	}
 	addRelMap := map[sanitize.TagName][]sanitize.AttributeModifier{
 		"a": {add}, "area": {add}, "base": {add}, "link": {add},
 	}
 	p.ModifyAttributes.Add(addRelMap)
+
+	relTokenFilter := func(base sanitize.AttributeFilter) sanitize.AttributeFilter {
+		return func(val string) bool {
+			if base != nil && base(val) {
+				return true
+			}
+			count := 0
+			for tok := range strings.FieldsSeq(val) {
+				count++
+				if _, ok := reqSet[strings.ToLower(tok)]; ok {
+					continue
+				}
+				if base == nil || !base(tok) {
+					return false
+				}
+			}
+			return count > 0
+		}
+	}
+
 	relFlt := attr.Rel
 	if !relFlt(prebuilt) {
-		relFlt = match.Exact(prebuilt).Matcher()
+		relFlt = relTokenFilter(attr.Rel)
 	}
 	for tag := range addRelMap {
-		ensureAttrAllowed(p, tag, "rel", relFlt)
+		if allowMap, inAllow := p.Allow[tag]; inAllow {
+			if match, ok := allowMap["rel"]; ok && match != nil && !match(prebuilt) {
+				allowMap["rel"] = relTokenFilter(match)
+				continue
+			}
+		}
+		ensureAttrAllowed(p, tag, "rel", relFlt, prebuilt)
 	}
 }
 
@@ -316,12 +347,16 @@ var relAddPool = mpool.New[string, struct{}]()
 const DefaultIDPrefix = "user-content-"
 
 // PrefixIDs adds a prefix to user-supplied id attributes (as well as
-// corresponding map.name, img/input/object usemap, and td/th headers references)
-// to prevent DOM clobbering of window/document properties and host page IDs.
+// DOM-clobbering name attributes on map/img/form/iframe/object/embed/a,
+// img/input/object usemap, and td/th headers references) to prevent DOM
+// clobbering of window/document properties and host page IDs.
 //
 // Passing an empty prefix uses [DefaultIDPrefix]. The transformation is
 // idempotent: values that already start with the prefix are not double-prefixed.
 func PrefixIDs(p *sanitize.Policy, prefix string) {
+	if p == nil {
+		return
+	}
 	if prefix == "" {
 		prefix = DefaultIDPrefix
 	}
@@ -343,7 +378,7 @@ func PrefixIDs(p *sanitize.Policy, prefix string) {
 		}
 	}
 
-	prefixMapName := func(_ string, attrs *[]html.Attribute) {
+	prefixName := func(_ string, attrs *[]html.Attribute) {
 		for i := range *attrs {
 			a := &(*attrs)[i]
 			if a.Namespace != "" || a.Key != "name" {
@@ -389,10 +424,14 @@ func PrefixIDs(p *sanitize.Policy, prefix string) {
 
 	p.ModifyAttributes.Add(sanitize.Modifier{
 		sanitize.AllTags: {prefixID},
-		"map":            {prefixMapName},
-		"img":            {prefixUseMap},
+		"map":            {prefixName},
+		"img":            {prefixName, prefixUseMap},
+		"form":           {prefixName},
+		"iframe":         {prefixName},
+		"object":         {prefixName, prefixUseMap},
+		"embed":          {prefixName},
+		"a":              {prefixName},
 		"input":          {prefixUseMap},
-		"object":         {prefixUseMap},
 		"td":             {prefixHeaders},
 		"th":             {prefixHeaders},
 	})

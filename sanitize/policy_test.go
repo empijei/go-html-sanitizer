@@ -79,11 +79,15 @@ func TestPolicy_Sanitize(t *testing.T) {
 			URIs: policies.NewURIs(),
 			ModifyAttributes: map[sanitize.TagName][]sanitize.AttributeModifier{
 				"a": {func(_ string, attrs *[]html.Attribute) {
-					*attrs = append(*attrs, html.Attribute{Key: "rel", Val: "nofollow"})
+					sanitize.SetAttribute(attrs, "rel", "nofollow")
 				}},
 			},
 		}
 		got := p.SanitizeString(`prefix <a href="/foo">link text</a> suffix`)
+		tst.Is(`prefix <a href="/foo" rel="nofollow">link text</a> suffix`, got, t)
+
+		// Existing user-supplied attribute must not shadow SetAttribute.
+		got = p.SanitizeString(`prefix <a href="/foo" rel="opener">link text</a> suffix`)
 		tst.Is(`prefix <a href="/foo" rel="nofollow">link text</a> suffix`, got, t)
 	})
 
@@ -236,15 +240,138 @@ func TestPolicy_Sanitize(t *testing.T) {
 		tst.Is(`<p>safe</p>`, got, t)
 	})
 
-	t.Run("allowed iframe strips fallback children", func(t *testing.T) {
+	t.Run("allowed literal-child rawtext elements strip children and never emit plaintext", func(t *testing.T) {
 		p := &sanitize.Policy{
 			Allow: sanitize.Filter{
-				"iframe": {"src": nil},
+				"iframe":    {"src": nil},
+				"noscript":  nil,
+				"noembed":   nil,
+				"noframes":  nil,
+				"script":    nil,
+				"style":     nil,
+				"xmp":       nil,
+				"plaintext": nil,
+				"p":         nil,
 			},
 			URIs: policies.NewURIs(),
 		}
-		got := p.SanitizeString(`<iframe src="https://example.com"><b>fallback</b></iframe>`)
-		tst.Is(`<iframe src="https://example.com"></iframe>`, got, t)
+		tst.Is(`<iframe src="https://example.com"></iframe>`, p.SanitizeString(`<iframe src="https://example.com"><b>fallback</b></iframe>`), t)
+		tst.Is(`<noscript></noscript>`, p.SanitizeString(`<noscript><img src=x onerror=alert(1)></noscript>`), t)
+		tst.Is(`<noembed></noembed>`, p.SanitizeString(`<noembed><img src=x></noembed>`), t)
+		tst.Is(`<noframes></noframes>`, p.SanitizeString(`<noframes><img src=x></noframes>`), t)
+		tst.Is(`<script></script>`, p.SanitizeString(`<script>alert(1)</script>`), t)
+		tst.Is(`<style></style>`, p.SanitizeString(`<style>body{display:none}</style>`), t)
+		tst.Is(`<xmp></xmp>`, p.SanitizeString(`<xmp><img src=x></xmp>`), t)
+		// <plaintext> is never emitted unclosed; its text is HTML-escaped.
+		tst.Is(`<p>before</p>&lt;b&gt;after&lt;/b&gt;`, p.SanitizeString(`<p>before</p><plaintext><b>after</b>`), t)
+	})
+
+	t.Run("Policy.Style filters style without Allow style entry", func(t *testing.T) {
+		p := &sanitize.Policy{
+			Allow: sanitize.Filter{
+				"span": nil,
+				"b":    nil,
+			},
+			Style: func(_ sanitize.TagName, tok sanitize.StyleToken) bool {
+				if tok.Important {
+					return false
+				}
+				return tok.Property == "color" && (tok.Expression == "red" || tok.Expression == "blue")
+			},
+		}
+		tst.Is(`<span style="color: red">ok</span>`, p.SanitizeString(`<span style="color: red; position: fixed">ok</span>`), t)
+		tst.Is(`<b>drop</b>`, p.SanitizeString(`<b style="color: green">drop</b>`), t)
+		tst.Is(`<span>drop</span>`, p.SanitizeString(`<span style="color: red !important">drop</span>`), t)
+		// StyleAttribute(nil) must strip style without panicking.
+		pNilStyle := &sanitize.Policy{
+			Allow: sanitize.Filter{
+				"span":           nil,
+				sanitize.AllTags: {"style": nil},
+			},
+			ModifyAttributes: sanitize.Modifier{
+				sanitize.AllTags: {sanitize.StyleAttribute(nil)},
+			},
+		}
+		tst.Is(`<span>safe</span>`, pNilStyle.SanitizeString(`<span style="color: red">safe</span>`), t)
+	})
+
+	t.Run("MaxDepth fails closed on deeply nested DOM", func(t *testing.T) {
+		p := &sanitize.Policy{
+			Allow:    sanitize.Filter{"div": nil},
+			MaxDepth: 5,
+		}
+		okHTML := strings.Repeat("<div>", 5) + "ok" + strings.Repeat("</div>", 5)
+		tst.Is(okHTML, p.SanitizeString(okHTML), t)
+
+		tooDeep := strings.Repeat("<div>", 6) + "boom" + strings.Repeat("</div>", 6)
+		var gotMsg string
+		var gotErr error
+		var out bytes.Buffer
+		err := p.SanitizeInspect(&out, strings.NewReader(tooDeep), func(msg string, e error) {
+			gotMsg = msg
+			gotErr = e
+		})
+		tst.No(err, t)
+		tst.Is("", out.String(), t)
+		tst.Is("sanitize", gotMsg, t)
+		tst.Be(gotErr != nil, t)
+	})
+
+	t.Run("Policy.Clone deep copies mutable maps and slices", func(t *testing.T) {
+		var nilP *sanitize.Policy
+		tst.Be(nilP.Clone() == nil, t)
+
+		orig := &sanitize.Policy{
+			Allow: sanitize.Filter{
+				"a": {"href": nil},
+			},
+			Must: sanitize.Filter{
+				"a": {"href": nil},
+			},
+			ModifyAttributes: sanitize.Modifier{
+				"a": {func(_ string, attrs *[]html.Attribute) {
+					sanitize.SetAttribute(attrs, "rel", "nofollow")
+				}},
+			},
+			Remove:   map[sanitize.TagName]string{"script": ""},
+			URIs:     policies.NewURIs(),
+			MaxDepth: 64,
+		}
+		cp := orig.Clone()
+		cp.Allow["a"]["rel"] = nil
+		cp.Allow["b"] = nil
+		delete(cp.Must, "a")
+		cp.Remove["div"] = ""
+		cp.ModifyAttributes["a"] = append(cp.ModifyAttributes["a"], func(_ string, attrs *[]html.Attribute) {
+			sanitize.SetAttribute(attrs, "target", "_blank")
+		})
+
+		tst.Be(orig.Allow["b"] == nil, t)
+		_, origHasRel := orig.Allow["a"]["rel"]
+		tst.Is(false, origHasRel, t)
+		_, origHasMustA := orig.Must["a"]
+		tst.Is(true, origHasMustA, t)
+		_, origHasRemoveDiv := orig.Remove["div"]
+		tst.Is(false, origHasRemoveDiv, t)
+		tst.Is(1, len(orig.ModifyAttributes["a"]), t)
+		tst.Is(64, cp.MaxDepth, t)
+	})
+
+	t.Run("SetAttribute handles namespaces and duplicates", func(t *testing.T) {
+		sanitize.SetAttribute(nil, "a", "b") // must not panic
+		attrs := []html.Attribute{
+			{Key: "rel", Val: "opener"},
+			{Key: "href", Val: "/x"},
+			{Key: "rel", Val: "dup"},
+		}
+		sanitize.SetAttribute(&attrs, "rel", "nofollow")
+		tst.Is([]html.Attribute{
+			{Key: "rel", Val: "nofollow"},
+			{Key: "href", Val: "/x"},
+		}, attrs, t)
+
+		sanitize.SetAttribute(&attrs, "xlink:href", "https://example.com")
+		tst.Is(html.Attribute{Namespace: "xlink", Key: "href", Val: "https://example.com"}, attrs[len(attrs)-1], t)
 	})
 
 	t.Run("explicit Remove replacement works for foreign root tags", func(t *testing.T) {
@@ -373,13 +500,22 @@ func TestPolicy_ErrorAndPanicHandling(t *testing.T) {
 		tst.Is("", out.String(), t)
 	})
 
-	t.Run("default URIs policy blocks iframe srcdoc", func(t *testing.T) {
+	t.Run("nil dst returns error and default URIs blocks extended URI attrs", func(t *testing.T) {
 		p := &sanitize.Policy{
 			Allow: sanitize.Filter{
 				"iframe": {"src": nil, "srcdoc": nil},
+				"meta":   {"content": nil},
+				"portal": {"src": nil},
+				"img":    {"dynsrc": nil, "lowsrc": nil},
+				"embed":  {"code": nil, "pluginspage": nil},
+				"param":  {"value": nil},
+				"div":    {"xml:base": nil},
 			},
 		}
-		got := p.SanitizeString(`<iframe src="https://example.com" srcdoc="<b>x</b>"></iframe>`)
-		tst.Is(`<iframe></iframe>`, got, t)
+		err := p.Sanitize(nil, strings.NewReader(`<div>hi</div>`))
+		tst.Be(err != nil, t)
+
+		got := p.SanitizeString(`<iframe src="https://example.com" srcdoc="<b>x</b>"></iframe><meta content="0;url=javascript:alert(1)"><portal src="https://example.com"></portal><img dynsrc="javascript:alert(1)" lowsrc="https://example.com/a.png"><embed code="x" pluginspage="https://example.com"><param value="https://example.com"><div xml:base="https://evil.com">ok</div>`)
+		tst.Is(`<iframe></iframe><meta/><portal></portal><img/><embed/><param/><div>ok</div>`, got, t)
 	})
 }

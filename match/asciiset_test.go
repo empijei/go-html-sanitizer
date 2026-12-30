@@ -46,6 +46,9 @@ func TestASCIISet_Negate(t *testing.T) {
 	check(t, as.Step(), "\x80", false)
 	check(t, as.StepBetween(1, 3), "\xff", false)
 	check(t, match.ASCIISetFrom(0xfd).Step(), "\xff", false)
+	// Invalid StepBetween bounds must fail closed.
+	check(t, match.ASCIISetLetters().StepBetween(5, 2), "ab", false)
+	check(t, match.ASCIISetLetters().StepBetween(-1, 2), "ab", false)
 }
 
 // TODO: GEMINI:

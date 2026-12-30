@@ -65,6 +65,42 @@ func TestURIsValid(t *testing.T) {
 	tst.Is(false, u.valid("javascript:void(0)"), t)
 	tst.Is(false, u.valid("data:image/svg+xml,<svg/>"), t)
 
+	// Authority-less / opaque https URLs and embedded userinfo credentials must be rejected.
+	tst.Is(false, u.valid("https:"), t)
+	tst.Is(false, u.valid("https://"), t)
+	tst.Is(false, u.valid("https:///"), t)
+	tst.Is(false, u.valid("https:evil.com"), t)
+	tst.Is(false, u.valid("https://trusted.example@evil.example/"), t)
+	tst.Is(false, u.valid("https://user:pass@example.com/"), t)
+
+	// data: URIs must reject query and fragment components.
+	tst.Is(false, u.valid("data:image/png;base64,iVBORw0KGgo=?extra"), t)
+	tst.Is(false, u.valid("data:image/png;base64,iVBORw0KGgo=#frag"), t)
+
+	// Extended URI-bearing attributes are governed.
+	for _, tc := range []struct{ tag, attr string }{
+		{"meta", "content"},
+		{"param", "value"},
+		{"img", "dynsrc"},
+		{"img", "lowsrc"},
+		{"div", "xml:base"},
+	} {
+		fn, ok := u.Validator(tc.tag, tc.attr)
+		tst.Is(true, ok, t)
+		tst.Is(false, fn("https://example.com"), t)
+	}
+	fn, ok := u.Validator("portal", "src")
+	tst.Is(true, ok, t)
+	tst.Is(true, fn("https://example.com"), t)
+	tst.Is(false, fn("javascript:void(0)"), t)
+
+	// Typed-nil *URIs must fail closed without panicking.
+	var nilURIs *URIs
+	fn, ok = nilURIs.Validator("a", "href")
+	tst.Is(true, ok, t)
+	tst.Is(false, fn("https://example.com"), t)
+	tst.Is(false, nilURIs.validSet("https://example.com/a.png 1x"), t)
+
 	u.BlockRelative = true
 	tst.Is(false, u.valid("/relative/path"), t)
 	tst.Is(false, u.valid("//example.com/path"), t)

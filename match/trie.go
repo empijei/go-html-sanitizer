@@ -1,9 +1,13 @@
 package match
 
-import (
-	"unicode"
-	"unicode/utf8"
-)
+import "unicode/utf8"
+
+func asciiToLower(r rune) rune {
+	if r >= 'A' && r <= 'Z' {
+		return r + ('a' - 'A')
+	}
+	return r
+}
 
 type trie struct {
 	children map[rune]*trie
@@ -21,7 +25,7 @@ func (t *trie) insert(w string) {
 		t.children = map[rune]*trie{}
 	}
 	if t.toLower {
-		r = unicode.ToLower(r)
+		r = asciiToLower(r)
 	}
 	child := t.children[r]
 	if child == nil {
@@ -37,7 +41,7 @@ func (t *trie) match(s string, start int) (advance int, ok bool) {
 	}
 	size, r := peek(s[start:])
 	if t.toLower {
-		r = unicode.ToLower(r)
+		r = asciiToLower(r)
 	}
 	child := t.children[r]
 	if child == nil {

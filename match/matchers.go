@@ -60,6 +60,21 @@ func NonNegativeInteger() Step { return nonNegativeInteger }
 
 var nonNegativeInteger = ASCIISetNumbers().Step()
 
+// NonNegativeIntBetween is like [NonNegativeInteger], but only matches if the
+// number is between the two values, edges included.
+//
+// It does not allow signs, decimal points, exponential notation, or non-ASCII
+// numerals. Numbers that overflow are rejected.
+func NonNegativeIntBetween(low, high int64) Step {
+	inRange := IntegerBetween(low, high)
+	return func(s string) (rem string, ok bool) {
+		if len(s) == 0 || s[0] < '0' || s[0] > '9' {
+			return s, false
+		}
+		return inRange(s)
+	}
+}
+
 // IntegerBetween is like [Integer], but only matches if the number is between the two values,
 // edges included.
 //

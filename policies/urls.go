@@ -12,7 +12,15 @@ import (
 )
 
 // URIs is a URI policy that allows basic schemes and makes sure the URIs are valid.
+//
+// Security note: BlockRelative defaults to false. Note that crossorigin="anonymous"
+// uses Fetch credentials mode "same-origin", meaning browsers still send cookies
+// to same-origin relative URLs (e.g. <img src="/logout">). Set BlockRelative to
+// true (and validate hosts in AllowSchemes) if your application has GET endpoints
+// with side effects on the same origin.
 type URIs struct {
+	// AllowSchemes maps lowercase URI scheme names to an optional validator.
+	// A nil validator allows any structurally valid URL with that scheme.
 	AllowSchemes  map[string]func(u *url.URL) (valid bool)
 	BlockRelative bool
 	// TODO src rewriters
@@ -31,12 +39,18 @@ func NewURIs() *URIs {
 
 // Validator implements [sanitize.URIs].
 func (u *URIs) Validator(tag sanitize.TagName, attr sanitize.AttributeName) (validator sanitize.AttributeFilter, applies bool) {
+	if attr == "xml:base" {
+		return func(string) bool { return false }, true
+	}
 	if attr == "xlink:href" {
 		return func(raw string) bool { return u.validForType(raw, uriExternal) }, true
 	}
 	v, ok := uriTypes[tag][attr]
 	if !ok {
 		return nil, false
+	}
+	if u == nil {
+		return func(string) bool { return false }, true
 	}
 	switch v {
 	case uriBlocked:
@@ -55,7 +69,7 @@ func (u *URIs) valid(rawurl string) bool {
 }
 
 func (u *URIs) validForType(rawurl string, kind uriType) bool {
-	if rawurl == "" {
+	if u == nil || rawurl == "" {
 		return false
 	}
 	if containsWhiteSpace(rawurl) {
@@ -84,10 +98,16 @@ func (u *URIs) validForType(rawurl string, kind uriType) bool {
 		}
 		return !u.BlockRelative
 	}
-	// Restrict scheme applicability by attribute role:
+	// Restrict scheme applicability and structure:
+	//   - http:/https: must have an explicit authority host (not opaque "https:foo"
+	//     or empty "https://") and no embedded userinfo credentials.
 	//   - data: URIs are only allowed on image resource attributes.
 	//   - mailto: URIs are only allowed on external navigational attributes.
 	switch pu.Scheme {
+	case "http", "https":
+		if pu.Opaque != "" || pu.Host == "" || pu.User != nil {
+			return false
+		}
 	case "data":
 		if kind != uriImageResource && kind != uriResourceSet {
 			return false
@@ -107,6 +127,9 @@ func (u *URIs) validForType(rawurl string, kind uriType) bool {
 // validSet validates an HTML srcset/imagesrcset attribute following the WHATWG
 // image candidate string parsing rules (https://html.spec.whatwg.org/#parsing-a-srcset-attribute).
 func (u *URIs) validSet(attrVal string) (keep bool) {
+	if u == nil {
+		return false
+	}
 	s := attrVal
 	count := 0
 	for {
@@ -227,6 +250,11 @@ func containsWhiteSpace(s string) bool {
 }
 
 func filterDataURIs(u *url.URL) (valid bool) {
+	// Reject query/fragment components: url.Parse splits "?" into RawQuery,
+	// whereas browsers treat "?" as part of the data: payload.
+	if u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
 	meta, payload, ok := strings.Cut(u.Opaque, ",")
 	if !ok {
 		return false
@@ -276,18 +304,21 @@ var uriTypes = map[sanitize.TagName]map[sanitize.AttributeName]uriType{
 	"body":       {"background": uriImageResource},
 	"button":     {"formaction": uriExternal},
 	"del":        {"cite": uriExternal},
-	"embed":      {"src": uriResource},
+	"embed":      {"src": uriResource, "code": uriResource, "pluginspage": uriExternal, "pluginurl": uriExternal},
 	"form":       {"action": uriExternal},
 	"frame":      {"src": uriExternal, "longdesc": uriExternal},
 	"head":       {"profile": uriExternal},
 	"html":       {"manifest": uriResource},
 	"iframe":     {"src": uriExternal, "longdesc": uriExternal, "srcdoc": uriBlocked},
-	"img":        {"src": uriImageResource, "srcset": uriResourceSet, "longdesc": uriExternal, "usemap": uriResource},
+	"img":        {"src": uriImageResource, "srcset": uriResourceSet, "longdesc": uriExternal, "usemap": uriResource, "dynsrc": uriBlocked, "lowsrc": uriBlocked},
 	"input":      {"src": uriImageResource, "formaction": uriExternal, "usemap": uriExternal},
 	"ins":        {"cite": uriExternal},
 	"isindex":    {"action": uriExternal, "formaction": uriExternal},
 	"link":       {"href": uriExternal, "imagesrcset": uriResourceSet},
+	"meta":       {"content": uriBlocked},
 	"object":     {"data": uriResource, "codebase": uriResource, "archive": uriResource, "classid": uriResource, "usemap": uriExternal},
+	"param":      {"value": uriBlocked},
+	"portal":     {"src": uriExternal},
 	"q":          {"cite": uriExternal},
 	"script":     {"src": uriResource},
 	"source":     {"src": uriImageResource, "srcset": uriResourceSet},

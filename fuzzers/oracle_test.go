@@ -412,6 +412,9 @@ func compilePolicySpec(p *sanitize.Policy) *policySpec {
 			s.mustAttr[tag][a] = true
 		}
 	}
+	if p.Style != nil {
+		s.globalAttr["style"] = true
+	}
 	return s
 }
 

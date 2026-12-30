@@ -111,6 +111,11 @@ func (a *ASCIISet) Step() Step {
 
 // StepBetween returns a Step that matches between from and to times (both included).
 func (a *ASCIISet) StepBetween(from, to int) Step {
+	if from < 0 || to < from {
+		return func(s string) (string, bool) {
+			return s, false
+		}
+	}
 	return func(s string) (rem string, ok bool) {
 		for i := range to {
 			size, r := peek(s)

@@ -3,10 +3,13 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	_ "embed"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/empijei/go-html-sanitizer/policies"
@@ -35,9 +38,19 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		var rawNonce [16]byte
+		_, _ = rand.Read(rawNonce[:])
+		nonce := base64.RawStdEncoding.EncodeToString(rawNonce[:])
+
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		// Omit frame-ancestors from CSP because browsers inherit the parent CSP
+		// into about:srcdoc preview iframes (blocking them under 'none' and, with
+		// sandbox="", under 'self' in WebKit). X-Frame-Options protects "/" itself.
+		w.Header().Set("Content-Security-Policy",
+			"script-src 'nonce-"+nonce+"' 'strict-dynamic'; object-src 'none'; base-uri 'none'")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, indexHTML)
+		_, _ = io.WriteString(w, strings.ReplaceAll(indexHTML, "__CSP_NONCE__", nonce))
 	})
 	p := policies.UserGeneratedContent()
 	SanitizeEP.Register(mux, func(_ context.Context, req string) (Response, error) {
@@ -68,5 +81,7 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 	fmt.Println("Listening on http://" + addr)
-	_ = srv.ListenAndServe()
+	if err := srv.ListenAndServe(); err != nil {
+		fmt.Println("Server error:", err)
+	}
 }

@@ -8,17 +8,37 @@ import (
 	"github.com/empijei/go-html-sanitizer/match"
 )
 
+// SafeRune reports whether r is safe to include in free-text HTML attribute
+// values (excluding HTML special characters, ASCII control characters other
+// than tab/LF/CR, and Unicode BiDi control characters).
+func SafeRune(r rune) bool {
+	switch r {
+	case '"', '\'', '&', '<', '>', 0x7f,
+		'\u061c', // Arabic Letter Mark
+		'\u200e', // Left-To-Right Mark
+		'\u200f': // Right-To-Left Mark
+		return false
+	}
+	if r < 0x20 && r != '\t' && r != '\n' && r != '\r' {
+		return false
+	}
+	// Reject Unicode BiDi override/embedding/isolate control characters.
+	if (r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069') {
+		return false
+	}
+	return true
+}
+
 var (
 	// Dir matches the "dir" attribute values: "rtl" or "ltr".
 	Dir = match.WordsToLower("rtl", "ltr").Matcher()
 	// Lang matches language codes.
 	Lang = match.ASCIISetLetters().Insert('-').StepBetween(2, 20).Matcher() //nolint: mnd // Carried over from bluemonday.
-	// FreeText matches text that does not contain HTML special characters (", ', &, <, >).
-	FreeText = match.Or(match.None(),
-		match.RunesNot('"', '\'', '&', '<', '>')).Matcher()
-	// Name matches alphanumeric characters and dashes.
+	// FreeText matches text composed of [SafeRune] characters (or empty).
+	FreeText = match.Or(match.None(), match.RunesFunc(SafeRune)).Matcher()
+	// Name matches alphanumeric characters, dashes, and underscores.
 	Name = match.RunesFunc(func(r rune) bool {
-		return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Dash, r)
+		return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Dash, r) || r == '_'
 	}).Matcher()
 	// Coords matches coordinate strings (e.g., "1", "10,2", "2,30,4").
 	Coords = match.Combine(match.Integer(),
@@ -27,9 +47,9 @@ var (
 				match.Combine(
 					match.Exact(","), match.Integer())),
 		)).Matcher()
-	// SpaceSeparatedTokens matches alphanumeric characters, dashes, and whitespace.
+	// SpaceSeparatedTokens matches alphanumeric characters, dashes, underscores, and whitespace.
 	SpaceSeparatedTokens = match.RunesFunc(func(r rune) bool {
-		return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Dash, r) || unicode.IsSpace(r)
+		return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Dash, r) || r == '_' || unicode.IsSpace(r)
 	}).Matcher()
 	relToks = []string{
 		"alternate", "author", "bookmark", "canonical", "compression", "dns", "expect", "external",
@@ -61,14 +81,14 @@ var (
 	UseMap = match.Combine(match.Exact("#"), id).Matcher()
 
 	stepTimeYYYY      = match.ASCIISetNumbers().StepBetween(4, 4)
-	stepTimeMM        = match.Combine(match.Exact("-"), match.IntegerBetween(1, 12))
-	stepTimeDD        = match.Combine(match.Exact("-"), match.IntegerBetween(1, 31))
-	stepTimehh        = match.Combine(match.Exact("T"), match.IntegerBetween(0, 23))
-	stepTimemmss      = match.Combine(match.Exact(":"), match.IntegerBetween(0, 59))
-	stepTimeSfraction = match.Combine(match.Exact("."), match.Numbers())
+	stepTimeMM        = match.Combine(match.Exact("-"), match.NonNegativeIntBetween(1, 12))
+	stepTimeDD        = match.Combine(match.Exact("-"), match.NonNegativeIntBetween(1, 31))
+	stepTimehh        = match.Combine(match.Exact("T"), match.NonNegativeIntBetween(0, 23))
+	stepTimemmss      = match.Combine(match.Exact(":"), match.NonNegativeIntBetween(0, 59))
+	stepTimeSfraction = match.Combine(match.Exact("."), match.ASCIISetNumbers().Step())
 	stepTimeZoneDelta = match.Or(
 		match.Exact("Z"),
-		match.Combine(match.Words("-", "+"), match.IntegerBetween(0, 23), stepTimemmss),
+		match.Combine(match.Words("-", "+"), match.NonNegativeIntBetween(0, 23), stepTimemmss),
 	)
 	// TimeISO8601 matches ISO 8601-like date-time strings.
 	TimeISO8601 = match.CombineEager(

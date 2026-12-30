@@ -15,6 +15,9 @@ import (
 var (
 	double  = match.Float().Matcher()
 	integer = match.Integer().Matcher()
+	colSpan = match.NonNegativeIntBetween(0, 1000).Matcher()
+	rowSpan = match.NonNegativeIntBetween(0, 65534).Matcher()
+	colGrp  = match.NonNegativeIntBetween(1, 1000).Matcher()
 	anon    = match.Exact("anonymous").Matcher()
 	blank   = match.Exact("_blank").Matcher()
 )
@@ -120,30 +123,13 @@ func UserGeneratedContent() *sanitize.Policy {
 		},
 		URIs:             NewURIs(),
 		ModifyAttributes: map[sanitize.TagName][]sanitize.AttributeModifier{},
-		Remove: map[sanitize.TagName]string{
-			"applet":    "",
-			"embed":     "",
-			"iframe":    "",
-			"math":      "",
-			"noembed":   "",
-			"noframes":  "",
-			"noscript":  "",
-			"object":    "",
-			"plaintext": "",
-			"script":    "",
-			"style":     "",
-			"svg":       "",
-			"template":  "",
-			"textarea":  "",
-			"title":     "",
-			"xmp":       "",
-		},
+		Remove:           DefaultRemove(),
 	}
 
-	insertFilterClone(p.Allow, AllowLists)
-	insertFilterClone(p.Allow, AllowImages)
-	insertFilterClone(p.Allow, AllowTables)
-	insertFilterClone(p.Allow, AllowGlobalStandard)
+	maps.Copy(p.Allow, AllowLists())
+	maps.Copy(p.Allow, AllowImages())
+	maps.Copy(p.Allow, AllowTables())
+	maps.Copy(p.Allow, AllowGlobalStandard())
 
 	AddAttributeCrossOrigin(p)
 	AddAttributeRel(p)
@@ -153,25 +139,44 @@ func UserGeneratedContent() *sanitize.Policy {
 	return p
 }
 
-func insertFilterClone(dst, src sanitize.Filter) {
-	for tag, attrs := range src {
-		dst[tag] = maps.Clone(attrs)
+// DefaultRemove returns a fresh map of dangerous or non-visual HTML and foreign
+// elements whose subtrees should be completely discarded rather than unwrapped.
+func DefaultRemove() map[sanitize.TagName]string {
+	return map[sanitize.TagName]string{
+		"applet":    "",
+		"embed":     "",
+		"iframe":    "",
+		"math":      "",
+		"noembed":   "",
+		"noframes":  "",
+		"noscript":  "",
+		"object":    "",
+		"plaintext": "",
+		"script":    "",
+		"style":     "",
+		"svg":       "",
+		"template":  "",
+		"textarea":  "",
+		"title":     "",
+		"xmp":       "",
 	}
 }
 
-var (
-	// AllowLists is a map to insert into a policy Allow to enable lists.
-	AllowLists = map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
+// AllowLists returns a fresh filter to copy into a policy's Allow map to enable lists.
+func AllowLists() sanitize.Filter {
+	return sanitize.Filter{
 		"ol": {"type": attr.ListType},
 		"ul": {"type": attr.ListType},
-		"li": {"type": attr.ListType, "value": match.Integer().Matcher()},
+		"li": {"type": attr.ListType, "value": integer},
 		"dl": nil,
 		"dt": nil,
 		"dd": nil,
 	}
+}
 
-	// AllowImages is a map to insert into a policy Allow to enable images.
-	AllowImages = map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
+// AllowImages returns a fresh filter to copy into a policy's Allow map to enable images.
+func AllowImages() sanitize.Filter {
+	return sanitize.Filter{
 		"img": {
 			"align":       attr.ImgAlign,
 			"usemap":      attr.UseMap,
@@ -182,22 +187,24 @@ var (
 			"crossorigin": anon,
 		},
 	}
+}
 
-	// AllowTables is a map to insert into a policy Allow to enable tables.
-	AllowTables = map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
+// AllowTables returns a fresh filter to copy into a policy's Allow map to enable tables.
+func AllowTables() sanitize.Filter {
+	return sanitize.Filter{
 		"caption": nil,
 		"col": {
 			"align":  attr.CellAlign,
 			"height": attr.NumberOrPercent,
 			"width":  attr.NumberOrPercent,
-			"span":   integer,
+			"span":   colGrp,
 			"valign": attr.CellVerticalAlign,
 		},
 		"colgroup": {
 			"align":  attr.CellAlign,
 			"height": attr.NumberOrPercent,
 			"width":  attr.NumberOrPercent,
-			"span":   integer,
+			"span":   colGrp,
 			"valign": attr.CellVerticalAlign,
 		},
 		"table": {
@@ -212,11 +219,11 @@ var (
 		"td": {
 			"abbr":    attr.FreeText,
 			"align":   attr.CellAlign,
-			"colspan": integer,
+			"colspan": colSpan,
 			"headers": attr.SpaceSeparatedTokens,
 			"height":  attr.NumberOrPercent,
 			"nowrap":  attr.NoWrap,
-			"rowspan": integer,
+			"rowspan": rowSpan,
 			"valign":  attr.CellVerticalAlign,
 			"width":   attr.NumberOrPercent,
 		},
@@ -227,11 +234,11 @@ var (
 		"th": {
 			"abbr":    attr.FreeText,
 			"align":   attr.CellAlign,
-			"colspan": integer,
+			"colspan": colSpan,
 			"headers": attr.SpaceSeparatedTokens,
 			"height":  attr.NumberOrPercent,
 			"nowrap":  attr.NoWrap,
-			"rowspan": integer,
+			"rowspan": rowSpan,
 			"scope":   attr.THScope,
 			"valign":  attr.CellVerticalAlign,
 			"width":   attr.NumberOrPercent,
@@ -245,9 +252,12 @@ var (
 			"valign": attr.CellVerticalAlign,
 		},
 	}
+}
 
-	// AllowGlobalStandard is a map to insert into a policy AllowGlobal to enable basic attributes.
-	AllowGlobalStandard = map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
+// AllowGlobalStandard returns a fresh filter to copy into a policy's Allow map
+// to enable basic global attributes via [sanitize.AllTags].
+func AllowGlobalStandard() sanitize.Filter {
+	return sanitize.Filter{
 		sanitize.AllTags: {
 			"dir":   attr.Dir,
 			"lang":  attr.Lang,
@@ -255,4 +265,4 @@ var (
 			"title": attr.FreeText,
 		},
 	}
-)
+}
