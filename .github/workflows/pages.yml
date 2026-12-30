@@ -33,7 +33,7 @@ jobs:
         run: |
           mkdir -p _site
           touch _site/.nojekyll
-          cp playground/index.html playground/app.js playground/worker.js _site/
+          cp playground/index.html playground/app.js playground/worker.js playground/favicon.svg _site/
           GOROOT="$(go env GOROOT)"
           if [ -f "$GOROOT/lib/wasm/wasm_exec.js" ]; then
             cp "$GOROOT/lib/wasm/wasm_exec.js" _site/

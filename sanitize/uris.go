@@ -1,6 +1,6 @@
 package sanitize
 
-import "github.com/empijei/go-html-sanitizer/internal/uriattrs"
+import "github.com/empijei/go-html-sanitizer/match/uriattrs"
 
 type simpleURI struct{}
 

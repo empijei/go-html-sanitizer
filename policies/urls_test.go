@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/empijei/go-html-sanitizer/internal/testutil"
-	"github.com/empijei/go-html-sanitizer/internal/uriattrs"
+	"github.com/empijei/go-html-sanitizer/match/uriattrs"
 )
 
 func TestMatchWXDescriptor(t *testing.T) {

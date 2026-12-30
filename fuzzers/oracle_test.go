@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/empijei/go-html-sanitizer/internal/uriattrs"
+	"github.com/empijei/go-html-sanitizer/match/uriattrs"
 	"github.com/empijei/go-html-sanitizer/sanitize"
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"

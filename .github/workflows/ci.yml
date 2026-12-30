@@ -31,7 +31,7 @@ jobs:
         run: go vet ./...
 
       - name: Build 32-bit library packages
-        run: GOOS=linux GOARCH=386 go build ./sanitize ./policies ./match ./match/attr
+        run: GOOS=linux GOARCH=386 go build ./sanitize ./policies ./match ./match/attr ./match/uriattrs
 
       - name: Smoke-test benchmarks submodule
         run: go -C benchmarks test -run=^$ -bench=BenchmarkReal/small -benchtime=1x ./...

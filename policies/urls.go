@@ -10,8 +10,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/empijei/go-html-sanitizer/internal/uriattrs"
 	"github.com/empijei/go-html-sanitizer/match"
+	"github.com/empijei/go-html-sanitizer/match/uriattrs"
 	"github.com/empijei/go-html-sanitizer/sanitize"
 )
 

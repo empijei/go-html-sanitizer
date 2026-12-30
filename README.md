@@ -66,6 +66,7 @@ This sanitizer prevents such attacks by transforming the result into:
 | [`policies`](https://pkg.go.dev/github.com/empijei/go-html-sanitizer/policies) | Ready-to-use builders (`UserGeneratedContent`, `Base`, `Strict`), composable allowlist helpers, `URIs` validator, and security modifiers. |
 | [`match`](https://pkg.go.dev/github.com/empijei/go-html-sanitizer/match) | Linear-time, non-backtracking (ReDoS-proof) string matchers for attribute and CSS values. |
 | [`match/attr`](https://pkg.go.dev/github.com/empijei/go-html-sanitizer/match/attr) | Prebuilt matchers for common HTML attribute formats (`Dir`, `Lang`, `ID`, `Rel`, `TimeISO8601`, etc.). |
+| [`match/uriattrs`](https://pkg.go.dev/github.com/empijei/go-html-sanitizer/match/uriattrs) | Canonical table and classification of HTML attributes that carry URIs or URI lists (`Lookup`, `Kind`, `AllTargets`). |
 | `fuzzers` | Security fuzz targets verifying XSS, mXSS, URI/srcset smuggling, and CSS sanitization invariants. |
 | `playground` | Local web UI to test policies interactively and compare output with bluemonday. |
 

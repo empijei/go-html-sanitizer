@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/empijei/go-html-sanitizer/match"
-	"github.com/empijei/go-html-sanitizer/internal/uriattrs"
 	"github.com/empijei/go-html-sanitizer/match/attr"
+	"github.com/empijei/go-html-sanitizer/match/uriattrs"
 	"github.com/empijei/go-html-sanitizer/policies"
 	"github.com/empijei/go-html-sanitizer/sanitize"
 )

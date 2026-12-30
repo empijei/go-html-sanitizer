@@ -23,6 +23,9 @@ var indexHTML string
 //go:embed app.js
 var appJS string
 
+//go:embed favicon.svg
+var faviconSVG string
+
 var SanitizeEP = srpc.NewEndpointJSON[Response, string](http.MethodPost, "/api/sanitize.json")
 
 func main() {
@@ -65,6 +68,11 @@ func main() {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		_, _ = io.WriteString(w, appJS)
+	})
+	mux.HandleFunc("/favicon.svg", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Type", "image/svg+xml")
+		_, _ = io.WriteString(w, faviconSVG)
 	})
 
 	SanitizeEP.Register(mux, func(_ context.Context, req string) (Response, error) {
