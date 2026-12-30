@@ -35,10 +35,12 @@ class MultiSanitizer extends LitElement {
 
     .main-grid {
       display: grid;
-      grid-template-columns: 1fr 1fr 1fr;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-rows: minmax(0, 1fr);
       gap: 10px;
       padding: 10px;
-      height: calc(100% - 20px);
+      box-sizing: border-box;
+      height: 100%;
     }
 
     .input-col {
@@ -48,8 +50,11 @@ class MultiSanitizer extends LitElement {
 
     .split-col {
       display: grid;
-      grid-template-rows: 1fr 1fr;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: repeat(2, minmax(0, 1fr));
       gap: 10px;
+      min-width: 0;
+      min-height: 0;
     }
 
     .panel {
@@ -59,6 +64,8 @@ class MultiSanitizer extends LitElement {
       border-radius: 4px;
       overflow: hidden;
       background: var(--bg-panel);
+      min-width: 0;
+      min-height: 0;
     }
 
     .label {
@@ -71,6 +78,7 @@ class MultiSanitizer extends LitElement {
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+      flex-shrink: 0;
     }
 
     .status {
@@ -99,6 +107,8 @@ class MultiSanitizer extends LitElement {
 
     .trace-list {
       flex: 1;
+      min-width: 0;
+      min-height: 0;
       overflow: auto;
       padding: 6px 8px;
       font-family: monospace;
@@ -142,6 +152,8 @@ class MultiSanitizer extends LitElement {
 
     textarea, pre, .preview {
       flex: 1;
+      min-width: 0;
+      min-height: 0;
       margin: 0;
       padding: 10px;
       overflow: auto;
