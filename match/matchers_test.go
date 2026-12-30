@@ -246,6 +246,26 @@ func TestEdgeCases(t *testing.T) {
 	r := match.Repeat(0, math.MaxInt32, match.OptSpace())
 	check(t, r, "", true)
 	check(t, r, "   ", true)
+
+	// Trie falls back to the longest previously matched final word in Combine.
+	prefix := match.Combine(match.Words("a", "abc"), match.Exact("b"))
+	check(t, prefix, "ab", true)
+	check(t, prefix, "abcb", true)
+	check(t, prefix, "ac", false)
+
+	longest := match.Combine(match.Words("a", "abc"), match.Exact("d"))
+	check(t, longest, "abcd", true)
+	check(t, longest, "ad", true)
+
+	emptyWord := match.Combine(match.Words("", "open"), match.Exact("!"))
+	check(t, emptyWord, "!", true)
+	check(t, emptyWord, "open!", true)
+	check(t, emptyWord, "op!", false)
+	// Combined with Exact("p!"), falling back to "" doesn't match "op!" either,
+	// whereas "o!" falls back to "" with remainder "o!".
+	fallbackEmpty := match.Combine(match.Words("", "open"), match.Exact("o!"))
+	check(t, fallbackEmpty, "o!", true)
+	check(t, fallbackEmpty, "openo!", true)
 }
 
 func TestNonNegativeInteger(t *testing.T) {

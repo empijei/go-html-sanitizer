@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/empijei/tst"
+	"github.com/empijei/go-html-sanitizer/internal/testutil"
 	"golang.org/x/net/html"
 )
 
@@ -13,24 +13,23 @@ func TestRemoveNode(t *testing.T) {
 	t.Parallel()
 	check := func(t *testing.T, in, want string) {
 		t.Helper()
-		a := tst.Go(t)
-		parsed := a.Do(parseInBody(strings.NewReader(in)))
-		a.Be(parsed.fakeRoot.FirstChild != nil)
+		parsed, err := parseInBody(strings.NewReader(in))
+		testutil.NoError(t, err)
+		testutil.True(t, parsed.fakeRoot.FirstChild != nil)
 
 		root := parsed.fakeRoot.FirstChild
 
 		t.Log("Before removal:\n", render(root))
 		for desc := range root.Descendants() {
 			if len(desc.Attr) > 0 && desc.Attr[0].Val == "DELETE" {
-				a.No(removeNode(desc))
+				testutil.NoError(t, removeNode(desc))
 			}
 		}
 		t.Log("After removal:\n", render(root))
 
 		var buf strings.Builder
-		a.No(html.Render(&buf, root))
-		got := buf.String()
-		a.Is(want, got)
+		testutil.NoError(t, html.Render(&buf, root))
+		testutil.Equal(t, want, buf.String())
 	}
 	t.Run("indent", func(t *testing.T) {
 		doc := `<div id="a">
@@ -120,9 +119,9 @@ func renderStep(sb *strings.Builder, n *html.Node, lvl int) {
 }
 
 func TestFilterAttributes(t *testing.T) {
-	a := tst.Go(t)
 	doc := `<div id="a" class="b" data-c="d"></div>`
-	parsed := a.Do(parseInBody(strings.NewReader(doc)))
+	parsed, err := parseInBody(strings.NewReader(doc))
+	testutil.NoError(t, err)
 	node := parsed.fakeRoot.FirstChild
 
 	filterAttributes(node, func(n *html.Node, attr html.Attribute) bool {
@@ -130,8 +129,6 @@ func TestFilterAttributes(t *testing.T) {
 	})
 
 	var buf strings.Builder
-	a.No(html.Render(&buf, node))
-	got := buf.String()
-	want := `<div id="a" data-c="d"></div>`
-	a.Is(want, got)
+	testutil.NoError(t, html.Render(&buf, node))
+	testutil.Equal(t, `<div id="a" data-c="d"></div>`, buf.String())
 }

@@ -6,8 +6,6 @@
 package policies
 
 import (
-	"maps"
-
 	"github.com/empijei/go-html-sanitizer/match"
 	"github.com/empijei/go-html-sanitizer/match/attr"
 	"github.com/empijei/go-html-sanitizer/sanitize"
@@ -53,8 +51,8 @@ func Base() *sanitize.PolicyBuilder {
 //   - Requires href on <a>, src on <img>, cite on <blockquote>/<q>, and name on
 //     <map>, unwrapping those elements if the required attribute is missing or
 //     stripped.
-//   - Applies security modifiers: [AddAttributeCrossOrigin] (crossorigin="anonymous"),
-//     [AddAttributeRel] (rel="nofollow noreferrer ugc"), [AddAttributeTarget]
+//   - Applies security modifiers: [AddCrossOrigin] (crossorigin="anonymous"),
+//     [AddRel] (rel="nofollow noreferrer ugc"), [AddTarget]
 //     (target="_blank" on external links), and [PrefixIDs] ("user-content-").
 func UserGeneratedContent() *sanitize.PolicyBuilder {
 	b := Base()
@@ -150,14 +148,14 @@ func UserGeneratedContent() *sanitize.PolicyBuilder {
 		"img":        {"src": sanitize.AnyValue},
 	}
 
-	maps.Copy(b.Allow, AllowLists())
-	maps.Copy(b.Allow, AllowImages())
-	maps.Copy(b.Allow, AllowTables())
-	maps.Copy(b.Allow, AllowGlobalStandard())
+	b.Allow.Add(AllowLists())
+	b.Allow.Add(AllowImages())
+	b.Allow.Add(AllowTables())
+	b.Allow.Add(AllowGlobalStandard())
 
-	AddAttributeCrossOrigin(b)
-	AddAttributeRel(b)
-	AddAttributeTarget(b)
+	AddCrossOrigin(b)
+	AddRel(b)
+	AddTarget(b)
 	PrefixIDs(b, DefaultIDPrefix)
 
 	return b

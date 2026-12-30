@@ -55,7 +55,7 @@ func parseInBody(in io.Reader) (*fragment, error) {
 // errInvalidDOM is returned when a function of this package is called with an invalid DOM.
 var errInvalidDOM = errors.New("invalid DOM")
 
-// removeNode promotes the nodes children to be a the same level of the current node,
+// removeNode promotes the nodes children to be at the same level of the current node,
 // and removes the node from the DOM.
 //
 // n MUST have a parent.
@@ -83,7 +83,7 @@ func removeNode(n *html.Node) error {
 
 	if n.FirstChild == nil {
 		if n.LastChild != nil {
-			return fmt.Errorf("%w: node has first child but not last child", errInvalidDOM)
+			return fmt.Errorf("%w: node has last child but not first child", errInvalidDOM)
 		}
 		return reparentChildless(n)
 	}

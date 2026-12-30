@@ -257,6 +257,17 @@ type fastURIValidator interface {
 	ValidateURI(tag TagName, attr AttributeName, val string) (applies bool, ok bool)
 }
 
+// MustBuild is like [PolicyBuilder.Build], but panics if building fails.
+// It is intended for initializing package-level policies from static
+// configurations.
+func (b *PolicyBuilder) MustBuild() *Policy {
+	p, err := b.Build()
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
 // Build validates and compiles the builder into an immutable, concurrency-safe
 // [Policy]. Subsequent mutations to the builder do not affect the returned Policy.
 func (b *PolicyBuilder) Build() (*Policy, error) {
@@ -274,11 +285,11 @@ func (b *PolicyBuilder) Build() (*Policy, error) {
 		}
 		src = wb
 	}
-	allow, err := cloneAndCheckFilter("Allow", src.Allow)
+	allow, err := cloneAndCheckFilter("allow", src.Allow)
 	if err != nil {
 		return nil, err
 	}
-	must, err := cloneAndCheckFilter("Must", src.Must)
+	must, err := cloneAndCheckFilter("must", src.Must)
 	if err != nil {
 		return nil, err
 	}
@@ -287,9 +298,9 @@ func (b *PolicyBuilder) Build() (*Policy, error) {
 		modifs = make(Modifier, len(src.ModifyAttributes))
 		for k, v := range src.ModifyAttributes {
 			if k != AllTags && strings.ToLower(k) != k {
-				return nil, fmt.Errorf("ModifyAttributes: tag %q must be lowercase", k)
+				return nil, fmt.Errorf("policy modify attributes: tag %q must be lowercase", k)
 			}
-			modifs[k] = slices.Clone(v)
+			modifs[k] = compactModifiers(v)
 		}
 	}
 	var remove map[TagName]string
@@ -297,10 +308,10 @@ func (b *PolicyBuilder) Build() (*Policy, error) {
 		remove = make(map[TagName]string, len(src.Remove))
 		for tag, replace := range src.Remove {
 			if tag == AllTags {
-				return nil, fmt.Errorf("Remove: AllTags (%q) is not supported in Remove", AllTags)
+				return nil, fmt.Errorf("policy remove: AllTags (%q) is not supported in Remove", AllTags)
 			}
 			if strings.ToLower(tag) != tag {
-				return nil, fmt.Errorf("Remove: tag %q must be lowercase", tag)
+				return nil, fmt.Errorf("policy remove: tag %q must be lowercase", tag)
 			}
 			remove[tag] = replace
 		}
@@ -308,7 +319,7 @@ func (b *PolicyBuilder) Build() (*Policy, error) {
 	clonedURIs := cloneURIs(src.URIs)
 	if vu, ok := clonedURIs.(ValidatingURIs); ok {
 		if err := vu.ValidateURIs(); err != nil {
-			return nil, fmt.Errorf("URIs: %w", err)
+			return nil, fmt.Errorf("policy URIs: %w", err)
 		}
 	}
 	fastURIs, _ := clonedURIs.(fastURIValidator)
@@ -324,6 +335,16 @@ func (b *PolicyBuilder) Build() (*Policy, error) {
 		style:     src.Style,
 		maxDepth:  src.MaxDepth,
 	}, nil
+}
+
+func compactModifiers(mods []AttributeModifier) []AttributeModifier {
+	var out []AttributeModifier
+	for _, m := range mods {
+		if m != nil {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 type tagRule struct {
@@ -387,11 +408,11 @@ func cloneAndCheckFilter(field string, f Filter) (Filter, error) {
 	}
 	out := make(Filter, len(f))
 	for tag, attrs := range f {
-		if field == "Must" && tag == AllTags {
-			return nil, fmt.Errorf("Must: AllTags (%q) is not supported in Must", AllTags)
+		if field == "must" && tag == AllTags {
+			return nil, fmt.Errorf("policy must: AllTags (%q) is not supported in Must", AllTags)
 		}
 		if tag != AllTags && strings.ToLower(tag) != tag {
-			return nil, fmt.Errorf("%s: tag %q must be lowercase", field, tag)
+			return nil, fmt.Errorf("policy %s: tag %q must be lowercase", field, tag)
 		}
 		if attrs == nil {
 			out[tag] = nil
@@ -400,10 +421,10 @@ func cloneAndCheckFilter(field string, f Filter) (Filter, error) {
 		cloned := make(Attributes, len(attrs))
 		for attrName, flt := range attrs {
 			if strings.ToLower(attrName) != attrName {
-				return nil, fmt.Errorf("%s: attribute %q on tag %q must be lowercase", field, attrName, tag)
+				return nil, fmt.Errorf("policy %s: attribute %q on tag %q must be lowercase", field, attrName, tag)
 			}
 			if flt == nil {
-				return nil, fmt.Errorf("%s: nil AttributeFilter for %q.%q (use sanitize.AnyValue to allow any value)", field, tag, attrName)
+				return nil, fmt.Errorf("policy %s: nil AttributeFilter for %q.%q (use sanitize.AnyValue to allow any value)", field, tag, attrName)
 			}
 			cloned[attrName] = flt
 		}
@@ -515,23 +536,27 @@ func (e *errReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// SanitizeInspect is like Sanitize, but accepts an optional [Inspector] to
-// observe errors and keep/drop/modify decisions during sanitization.
-func (p *Policy) SanitizeInspect(dst io.Writer, src io.Reader, insp *Inspector) error {
-	errSink := nopErrSink
-	var onEvent func(Event)
+func inspectorCallbacks(insp *Inspector) (errSink func(string, error), onEvent func(Event)) {
+	errSink = nopErrSink
 	if insp != nil {
 		if insp.OnError != nil {
 			errSink = insp.OnError
 		}
 		onEvent = insp.OnEvent
 	}
+	return errSink, onEvent
+}
+
+// SanitizeInspect is like Sanitize, but accepts an optional [Inspector] to
+// observe errors and keep/drop/modify decisions during sanitization.
+func (p *Policy) SanitizeInspect(dst io.Writer, src io.Reader, insp *Inspector) error {
+	errSink, onEvent := inspectorCallbacks(insp)
+	if dst == nil {
+		return errors.New("nil destination writer")
+	}
 	if p == nil {
 		errSink("sanitize", errors.New("nil policy"))
 		return nil
-	}
-	if dst == nil {
-		return errors.New("nil destination writer")
 	}
 	if src == nil {
 		return nil
@@ -596,14 +621,25 @@ func (p *Policy) sanitizeToBuffer(buf *bytes.Buffer, src io.Reader, errSink func
 // It returns nil if p is nil, in is empty, the sanitized output is empty, or
 // sanitization fails closed.
 func (p *Policy) SanitizeBytes(in []byte) []byte {
-	if p == nil || len(in) == 0 {
+	return p.SanitizeBytesInspect(in, nil)
+}
+
+// SanitizeBytesInspect is like [Policy.SanitizeBytes], but accepts an optional
+// [Inspector] to observe errors and keep/drop/modify decisions.
+func (p *Policy) SanitizeBytesInspect(in []byte, insp *Inspector) []byte {
+	errSink, onEvent := inspectorCallbacks(insp)
+	if p == nil {
+		errSink("sanitize", errors.New("nil policy"))
+		return nil
+	}
+	if len(in) == 0 {
 		return nil
 	}
 	buf := getBuf()
 	defer putBuf(buf)
 	var r bytes.Reader
 	r.Reset(in)
-	ok, ioErr := p.sanitizeToBuffer(buf, &r, nopErrSink, nil)
+	ok, ioErr := p.sanitizeToBuffer(buf, &r, errSink, onEvent)
 	if !ok || ioErr != nil || buf.Len() == 0 {
 		return nil
 	}
@@ -615,14 +651,25 @@ func (p *Policy) SanitizeBytes(in []byte) []byte {
 // It returns the empty string if p is nil, in is empty, or sanitization fails
 // closed.
 func (p *Policy) SanitizeString(in string) string {
-	if p == nil || in == "" {
+	return p.SanitizeStringInspect(in, nil)
+}
+
+// SanitizeStringInspect is like [Policy.SanitizeString], but accepts an optional
+// [Inspector] to observe errors and keep/drop/modify decisions.
+func (p *Policy) SanitizeStringInspect(in string, insp *Inspector) string {
+	errSink, onEvent := inspectorCallbacks(insp)
+	if p == nil {
+		errSink("sanitize", errors.New("nil policy"))
+		return ""
+	}
+	if in == "" {
 		return ""
 	}
 	buf := getBuf()
 	defer putBuf(buf)
 	var r strings.Reader
 	r.Reset(in)
-	ok, ioErr := p.sanitizeToBuffer(buf, &r, nopErrSink, nil)
+	ok, ioErr := p.sanitizeToBuffer(buf, &r, errSink, onEvent)
 	if !ok || ioErr != nil {
 		return ""
 	}
@@ -1187,6 +1234,34 @@ func getKey(attr html.Attribute) string {
 		return attr.Namespace + ":" + attr.Key
 	}
 	return key
+}
+
+// Add merges all tags and attributes from other into f, overwriting colliding
+// attribute entries with those from other while preserving sibling attributes.
+// If other maps a tag to [NoAttributes] (or an empty map), any existing
+// attributes configured for that tag in f are preserved.
+func (f *Filter) Add(other Filter) {
+	if f == nil || len(other) == 0 {
+		return
+	}
+	if *f == nil {
+		*f = make(Filter, len(other))
+	}
+	for tag, otherAttrs := range other {
+		existing, exists := (*f)[tag]
+		if !exists {
+			(*f)[tag] = maps.Clone(otherAttrs)
+			continue
+		}
+		if len(otherAttrs) == 0 {
+			continue
+		}
+		if existing == nil {
+			existing = make(Attributes, len(otherAttrs))
+			(*f)[tag] = existing
+		}
+		maps.Copy(existing, otherAttrs)
+	}
 }
 
 // Add inserts all the provided modifiers so that all are applied.

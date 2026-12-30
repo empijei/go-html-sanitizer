@@ -7,7 +7,6 @@ import (
 
 	"github.com/empijei/go-html-sanitizer/policies"
 	"github.com/empijei/go-html-sanitizer/sanitize"
-	"github.com/microcosm-cc/bluemonday"
 	"golang.org/x/net/html"
 )
 
@@ -20,13 +19,7 @@ var payloads = []string{
 	`<script>alert(document.cookie)</script>`,
 }
 
-var ugc = func() *sanitize.Policy {
-	p, err := policies.UserGeneratedContent().Build()
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
+var ugc = policies.UserGeneratedContent().MustBuild()
 
 func sanit(t *testing.T, in string) string {
 	t.Helper()
@@ -115,61 +108,6 @@ func checkForEventHandlers(n *html.Node) bool {
 	return false
 }
 
-// The following is substantially unusable.
-
-var (
-	bm          = bluemonday.UGCPolicy()
-	ugcModified *sanitize.Policy
-)
-
-func init() {
-	b := policies.UserGeneratedContent()
-	uris := policies.NewURIs()
-	uris.AllowSchemes["http"] = nil
-	b.URIs = uris
-	b.ModifyAttributes = sanitize.Modifier{}
-	policies.AddAttributeCrossOrigin(b)
-	policies.AddAttributeRel(b, "nofollow", "noreferrer")
-	var err error
-	ugcModified, err = b.Build()
-	if err != nil {
-		panic(err)
-	}
-
-	bm.RequireNoReferrerOnLinks(true)
-	bm.RequireNoFollowOnLinks(true)
-	bm.RequireCrossOriginAnonymous(true)
-}
-
-func FuzzDifferential(f *testing.F) {
-	f.Skip("These do two things that are too different to compare")
-	for _, p := range payloads {
-		f.Add(p)
-	}
-	f.Fuzz(func(t *testing.T, data string) {
-		if strings.Contains(data, "<noscript>") {
-			// Bugged
-			return
-		}
-		t.Logf("Input: %q", data)
-		gotBM := bm.Sanitize(parseRoundTrip(data))
-		t.Logf("BM result: %q", gotBM)
-		gotMPJ := ugcModified.SanitizeString(data)
-		t.Logf("MP result: %q", gotMPJ)
-		gotBMDOM, err := html.Parse(strings.NewReader(gotBM))
-		if err != nil {
-			t.Errorf("BM produced invalid HTML: %v", err)
-		}
-		gotMPJDOM, err := html.Parse(strings.NewReader(gotMPJ))
-		if err != nil {
-			t.Errorf("MP produced invalid HTML: %v", err)
-		}
-		if !nodesEqual(gotBMDOM, gotMPJDOM) {
-			t.Errorf("DOMs differ")
-		}
-	})
-}
-
 var parsingContextBody = func() *html.Node {
 	n, _ := html.Parse(strings.NewReader(`<html><head></head><body></body></html>`))
 	return n.FirstChild.LastChild
@@ -204,71 +142,4 @@ func parseRoundTrip(in string) string {
 		}
 	}
 	return buf.String()
-}
-
-func nodesEqual(n1, n2 *html.Node) bool {
-	// If both are nil, they are equal
-	if n1 == nil && n2 == nil {
-		return true
-	}
-	// If only one is nil, they are not equal
-	if n1 == nil || n2 == nil {
-		return false
-	}
-
-	// 1. Compare Node Type (Element, Text, Comment, etc.)
-	if n1.Type != n2.Type {
-		return false
-	}
-
-	// 2. Compare Data (Tag name for Elements, content for Text/Comments)
-	if n1.Data != n2.Data {
-		return false
-	}
-
-	// 3. Compare Attributes (only relevant for ElementNodes)
-	if !attributesEqual(n1.Attr, n2.Attr) {
-		return false
-	}
-
-	// 4. Recursively compare children
-	curr1 := n1.FirstChild
-	curr2 := n2.FirstChild
-
-	for curr1 != nil || curr2 != nil {
-		// If one list of children is longer than the other
-		if !nodesEqual(curr1, curr2) {
-			return false
-		}
-		curr1 = curr1.NextSibling
-		curr2 = curr2.NextSibling
-	}
-
-	return true
-}
-
-// attributesEqual checks if two slices of Attributes are identical.
-// It accounts for the fact that attribute order might differ in some parsers.
-func attributesEqual(attrs1, attrs2 []html.Attribute) bool {
-	if len(attrs1) != len(attrs2) {
-		return false
-	}
-
-	// Create a map for O(n) comparison
-	attrMap := make(map[string]string)
-	for _, a := range attrs1 {
-		// Namespace is included to ensure uniqueness (e.g., xlink:href)
-		key := a.Namespace + ":" + a.Key
-		attrMap[key] = a.Val
-	}
-
-	for _, a := range attrs2 {
-		key := a.Namespace + ":" + a.Key
-		val, ok := attrMap[key]
-		if !ok || val != a.Val {
-			return false
-		}
-	}
-
-	return true
 }

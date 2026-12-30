@@ -2,10 +2,10 @@
 
 - [ ] Rewrite Rules
   - [ ] Rewrite `src` (like `bluemonday.Policy.RewriteSrc`)
-  - [x] Add `target="_blank"` to fully qualified links (`policies.AddAttributeTarget`)
-  - [x] Add `rel="nofollow noreferrer ugc"` to links (`policies.AddAttributeRel`)
+  - [x] Add `target="_blank"` to fully qualified links (`policies.AddTarget`)
+  - [x] Add `rel="nofollow noreferrer ugc"` to links (`policies.AddRel`)
   - [x] Add `sandbox` attribute to iframes if allowed (`policies.AddIFrameSandbox`)
-  - [x] Add `crossorigin="anonymous"` (`policies.AddAttributeCrossOrigin`)
+  - [x] Add `crossorigin="anonymous"` (`policies.AddCrossOrigin`)
 - [x] Allow data URI images (`policies.NewURIs`)
 - [x] Global attribute rules (`sanitize.AllTags`)
 - [x] Debug/inspection probe to explain why nodes/attributes are kept or removed (`sanitize.Inspector`, `sanitize.Trace`, `Policy.SanitizeInspect`)

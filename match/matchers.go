@@ -312,7 +312,6 @@ func Runes(chars ...rune) Step {
 
 // RunesNot constructs a matcher that matches all but the given runes.
 func RunesNot(chars ...rune) Step {
-	// TODO test
 	rs := map[rune]struct{}{}
 	for _, r := range chars {
 		rs[r] = struct{}{}

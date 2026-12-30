@@ -19,6 +19,8 @@ func TestMatch(t *testing.T) {
 	t.Run("dir", func(t *testing.T) {
 		check(t, true, attr.Dir, "ltr")
 		check(t, true, attr.Dir, "rtl")
+		check(t, true, attr.Dir, "auto")
+		check(t, true, attr.Dir, "AUTO")
 		check(t, false, attr.Dir, "")
 		check(t, false, attr.Dir, "foo")
 	})
@@ -26,6 +28,14 @@ func TestMatch(t *testing.T) {
 		check(t, false, attr.Lang, "e")
 		check(t, true, attr.Lang, "en")
 		check(t, true, attr.Lang, "en-US")
+		check(t, true, attr.Lang, "es-419")
+		check(t, true, attr.Lang, "zh-Hans-CN")
+		check(t, true, attr.Lang, "en-x-123")
+		check(t, false, attr.Lang, "--")
+		check(t, false, attr.Lang, "-en")
+		check(t, false, attr.Lang, "en-")
+		check(t, false, attr.Lang, "en--US")
+		check(t, false, attr.Lang, "123")
 		check(t, false, attr.Lang, "this-language-code-is-way-too-long-to-match")
 	})
 	t.Run("freetext", func(t *testing.T) {

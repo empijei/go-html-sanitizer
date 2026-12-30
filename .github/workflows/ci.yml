@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.go }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        go: ["1.26.x", "1.27.x"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+
+      - name: Test root module
+        run: go test -race -count=1 ./...
+
+      - name: Vet root module
+        run: go vet ./...
+
+      - name: Build 32-bit library packages
+        run: GOOS=linux GOARCH=386 go build ./sanitize ./policies ./match ./match/attr
+
+      - name: Smoke-test benchmarks submodule
+        run: go -C benchmarks test -run=^$ -bench=BenchmarkReal/small -benchtime=1x ./...
+
+      - name: Test playground submodule
+        if: matrix.go == '1.27.x'
+        run: |
+          go -C playground test -race -count=1 ./...
+          GOOS=js GOARCH=wasm go -C playground build -o /dev/null .
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v7

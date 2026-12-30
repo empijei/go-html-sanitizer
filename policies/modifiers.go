@@ -1,11 +1,13 @@
 package policies
 
 import (
+	"fmt"
 	"net/url"
 	"strings"
 
 	"github.com/empijei/go-html-sanitizer/internal/mpool"
 	"github.com/empijei/go-html-sanitizer/match"
+	"github.com/empijei/go-html-sanitizer/match/attr"
 	"github.com/empijei/go-html-sanitizer/sanitize"
 	"golang.org/x/net/html"
 )
@@ -143,11 +145,11 @@ func AddIFrameSandbox(b *sanitize.PolicyBuilder, allow ...SandboxValue) {
 	setMustAttr(b, "iframe", "sandbox", match.Exact(sbx).Matcher())
 }
 
-// AddAttributeCrossOrigin adds the crossorigin=anonymous attribute to tags that support it.
+// AddCrossOrigin adds the crossorigin=anonymous attribute to tags that support it.
 //
 // It also registers "crossorigin" in b.Must for those tags (without enabling the
 // tags themselves), so enabled media/resource tags fail closed regardless of call order.
-func AddAttributeCrossOrigin(b *sanitize.PolicyBuilder) {
+func AddCrossOrigin(b *sanitize.PolicyBuilder) {
 	if b == nil {
 		return
 	}
@@ -201,23 +203,25 @@ func hasNetworkHost(raw string) bool {
 	return err == nil && u.Host != ""
 }
 
-// AddAttributeTarget sets target="_blank" on tags ("a", "area", "link") whose
+// AddTarget sets target="_blank" on tags ("a", "area", "link") whose
 // href parses as a URL with a network host (replacing any user-supplied target).
 // Relative URLs and opaque schemes such as mailto: are left untouched.
 //
 // Works regardless of whether tags are enabled in b.Allow before or after
-// calling AddAttributeTarget (without implicitly enabling tags).
-func AddAttributeTarget(b *sanitize.PolicyBuilder) {
+// calling AddTarget (without implicitly enabling tags). Deleting "target" from
+// b.Allow[tag] on a builder where tag was already enabled when AddTarget was
+// called disables target injection for that tag.
+func AddTarget(b *sanitize.PolicyBuilder) {
 	if b == nil {
 		return
 	}
 	add := func(_ string, attrs *[]html.Attribute) {
 		var href *html.Attribute
-		for i, attr := range *attrs {
-			if attr.Namespace != "" {
+		for i, a := range *attrs {
+			if a.Namespace != "" {
 				continue
 			}
-			if attr.Key == "href" {
+			if a.Key == "href" {
 				href = &(*attrs)[i]
 				break
 			}
@@ -227,19 +231,43 @@ func AddAttributeTarget(b *sanitize.PolicyBuilder) {
 		}
 		sanitize.SetAttribute(attrs, "target", "_blank")
 	}
-	addTargetMap := sanitize.Modifier{
-		"a": {add}, "area": {add}, "link": {add},
+	targetTags := []sanitize.TagName{"a", "area", "link"}
+	if b.ModifyAttributes == nil {
+		b.ModifyAttributes = sanitize.Modifier{}
 	}
-	b.ModifyAttributes.Add(addTargetMap)
-	for tag := range addTargetMap {
-		ensureAttrAllowed(b, tag, "target", blank, "_blank")
+	wasInAllow := make(map[sanitize.TagName]bool, len(targetTags))
+	slots := make(map[sanitize.TagName]int, len(targetTags))
+	for _, tag := range targetTags {
+		slots[tag] = len(b.ModifyAttributes[tag])
+		b.ModifyAttributes[tag] = append(b.ModifyAttributes[tag], nil)
+		if _, inAllow := b.Allow[tag]; inAllow {
+			wasInAllow[tag] = true
+			ensureAttrAllowed(b, tag, "target", blank, "_blank")
+		}
 	}
 	b.OnBuild(func(wb *sanitize.PolicyBuilder) error {
-		for tag := range addTargetMap {
+		for _, tag := range targetTags {
 			if len(wb.ModifyAttributes[tag]) == 0 {
 				continue
 			}
+			if _, inAllow := wb.Allow[tag]; !inAllow {
+				continue
+			}
+			if wasInAllow[tag] {
+				_, inTag := wb.Allow[tag]["target"]
+				_, inMust := wb.Must[tag]["target"]
+				_, inGlob := wb.Allow[sanitize.AllTags]["target"]
+				if !inTag && !inMust && !inGlob {
+					continue
+				}
+			}
 			ensureAttrAllowed(wb, tag, "target", blank, "_blank")
+			slot := slots[tag]
+			if slot >= 0 && slot < len(wb.ModifyAttributes[tag]) && wb.ModifyAttributes[tag][slot] == nil {
+				wb.ModifyAttributes[tag][slot] = add
+			} else {
+				wb.ModifyAttributes[tag] = append(wb.ModifyAttributes[tag], add)
+			}
 		}
 		return nil
 	})
@@ -265,20 +293,21 @@ func parseRelTokens(vals []string) ([]string, map[string]struct{}) {
 	return tokens, seen
 }
 
-// AddAttributeRel enforces the given rel tokens on tags ("a", "area", "base",
+// AddRel enforces the given rel tokens on tags ("a", "area", "base",
 // "link") that carry an href attribute. Passing no arguments (or only
 // whitespace) defaults to "nofollow", "noreferrer", and "ugc".
 //
-// If a tag already has an explicit "rel" filter configured in b.Allow, b.Must,
-// or b.Allow[sanitize.AllTags] when AddAttributeRel is called, user-supplied
-// rel tokens matching that filter are preserved alongside the required tokens.
-// Otherwise, only the exact enforced rel value is allowed and any user-supplied
-// rel attribute is overwritten, preventing unexpected widening (such as
-// allowing rel="stylesheet" on <link>).
+// Effective "rel" filters are evaluated lazily during [sanitize.PolicyBuilder.Build]:
+// if a tag has an explicit "rel" filter configured in Allow, Must, or
+// Allow[sanitize.AllTags] when Build is called, user-supplied rel tokens
+// matching that filter are preserved alongside the required tokens. Otherwise,
+// only the exact enforced rel value is allowed and any user-supplied rel
+// attribute is overwritten, preventing unexpected widening (such as allowing
+// rel="stylesheet" on <link>).
 //
 // Works regardless of whether tags are enabled in b.Allow before or after
-// calling AddAttributeRel (without implicitly enabling tags).
-func AddAttributeRel(b *sanitize.PolicyBuilder, vals ...string) {
+// calling AddRel (without implicitly enabling tags).
+func AddRel(b *sanitize.PolicyBuilder, vals ...string) {
 	if b == nil {
 		return
 	}
@@ -315,16 +344,21 @@ func AddAttributeRel(b *sanitize.PolicyBuilder, vals ...string) {
 		if !inAllow {
 			return
 		}
+		hasAllow := false
 		if flt, ok := allowMap["rel"]; ok {
+			hasAllow = true
 			if flt != nil && !flt(prebuilt) {
 				allowMap["rel"] = relTokenFilter(flt)
 			}
-			return
 		}
+		hasMust := false
 		if flt, ok := target.Must[tag]["rel"]; ok {
+			hasMust = true
 			if flt != nil && !flt(prebuilt) {
 				target.Must[tag]["rel"] = relTokenFilter(flt)
 			}
+		}
+		if hasAllow || hasMust {
 			return
 		}
 		if flt, ok := target.Allow[sanitize.AllTags]["rel"]; ok && flt != nil && flt(prebuilt) {
@@ -337,98 +371,20 @@ func AddAttributeRel(b *sanitize.PolicyBuilder, vals ...string) {
 		allowMap["rel"] = exactPrebuilt
 	}
 
-	// Track which tags already had an explicit "rel" rule before reconciliation
-	// so tags without a pre-existing "rel" rule overwrite user-supplied values
-	// rather than widening to arbitrary rel tokens.
-	allowUserRel := make(map[sanitize.TagName]bool, len(relTags))
+	if b.ModifyAttributes == nil {
+		b.ModifyAttributes = sanitize.Modifier{}
+	}
+	slots := make(map[sanitize.TagName]int, len(relTags))
 	for _, tag := range relTags {
-		if _, inAllow := b.Allow[tag]; inAllow && relAttrFilter(b, tag) != nil {
-			allowUserRel[tag] = true
-		}
-		reconcileRel(b, tag)
+		slots[tag] = len(b.ModifyAttributes[tag])
+		b.ModifyAttributes[tag] = append(b.ModifyAttributes[tag], nil)
 	}
-
-	// Snapshot the effective rel filter per tag so the modifier never reads
-	// mutable PolicyBuilder maps during sanitization.
-	tagFilters := make(map[sanitize.TagName]sanitize.AttributeFilter, len(relTags))
-	for _, tag := range relTags {
-		if allowUserRel[tag] {
-			tagFilters[tag] = relAttrFilter(b, tag)
-		}
-	}
-
-	add := func(tag string, attrs *[]html.Attribute) {
-		var rel, href *html.Attribute
-		for i, attr := range *attrs {
-			if attr.Namespace != "" {
-				continue
-			}
-			switch attr.Key {
-			case "rel":
-				if rel == nil {
-					rel = &(*attrs)[i]
-				}
-			case "href":
-				if href == nil {
-					href = &(*attrs)[i]
-				}
-			}
-		}
-		if href == nil {
-			return
-		}
-		if !allowUserRel[tag] || rel == nil || rel.Val == "" {
-			sanitize.SetAttribute(attrs, "rel", prebuilt)
-			return
-		}
-
-		// Filter user-supplied rel tokens against the tag's rel filter (if any)
-		// before appending required defaults, so invalid tokens or whitespace
-		// cannot cause filterAttributes to drop the entire rel attribute.
-		relFilter := tagFilters[tag]
-
-		seen := relAddPool.Get()
-		defer relAddPool.Put(seen)
-
-		var sb strings.Builder
-		writeTok := func(tok string) {
-			if sb.Len() > 0 {
-				sb.WriteByte(' ')
-			}
-			sb.WriteString(tok)
-		}
-
-		for tok := range strings.FieldsSeq(rel.Val) {
-			low := strings.ToLower(tok)
-			if _, dup := seen[low]; dup {
-				continue
-			}
-			if relFilter != nil && !relFilter(tok) {
-				continue
-			}
-			seen[low] = struct{}{}
-			writeTok(tok)
-		}
-		for _, v := range reqVals {
-			if _, present := seen[strings.ToLower(v)]; present {
-				continue
-			}
-			writeTok(v)
-		}
-		rebuilt := sb.String()
-		if relFilter != nil && !relFilter(rebuilt) {
-			rebuilt = prebuilt
-		}
-		sanitize.SetAttribute(attrs, "rel", rebuilt)
-	}
-
-	addRelMap := make(sanitize.Modifier, len(relTags))
-	for _, tag := range relTags {
-		addRelMap[tag] = []sanitize.AttributeModifier{add}
-	}
-	b.ModifyAttributes.Add(addRelMap)
 
 	b.OnBuild(func(wb *sanitize.PolicyBuilder) error {
+		allowUserRel := make(map[sanitize.TagName]bool, len(relTags))
+		tagFilters := make(map[sanitize.TagName]sanitize.AttributeFilter, len(relTags))
+		activeTags := make([]sanitize.TagName, 0, len(relTags))
+
 		for _, tag := range relTags {
 			if len(wb.ModifyAttributes[tag]) == 0 {
 				continue
@@ -436,13 +392,94 @@ func AddAttributeRel(b *sanitize.PolicyBuilder, vals ...string) {
 			if _, inAllow := wb.Allow[tag]; !inAllow {
 				continue
 			}
+			if relAttrFilter(wb, tag) != nil {
+				allowUserRel[tag] = true
+			}
 			reconcileRel(wb, tag)
+			if allowUserRel[tag] {
+				tagFilters[tag] = relAttrFilter(wb, tag)
+			}
 			if _, mustHref := wb.Must[tag]["href"]; mustHref {
 				if _, hasMustRel := wb.Must[tag]["rel"]; !hasMustRel {
 					if flt := relAttrFilter(wb, tag); flt != nil {
 						wb.Must[tag]["rel"] = flt
 					}
 				}
+			}
+			activeTags = append(activeTags, tag)
+		}
+
+		add := func(tag string, attrs *[]html.Attribute) {
+			var rel, href *html.Attribute
+			for i, a := range *attrs {
+				if a.Namespace != "" {
+					continue
+				}
+				switch a.Key {
+				case "rel":
+					if rel == nil {
+						rel = &(*attrs)[i]
+					}
+				case "href":
+					if href == nil {
+						href = &(*attrs)[i]
+					}
+				}
+			}
+			if href == nil {
+				return
+			}
+			if !allowUserRel[tag] || rel == nil || rel.Val == "" {
+				sanitize.SetAttribute(attrs, "rel", prebuilt)
+				return
+			}
+
+			// Filter user-supplied rel tokens against the tag's rel filter (if any)
+			// before appending required defaults, so invalid tokens or whitespace
+			// cannot cause filterAttributes to drop the entire rel attribute.
+			relFilter := tagFilters[tag]
+
+			seen := relAddPool.Get()
+			defer relAddPool.Put(seen)
+
+			var sb strings.Builder
+			writeTok := func(tok string) {
+				if sb.Len() > 0 {
+					sb.WriteByte(' ')
+				}
+				sb.WriteString(tok)
+			}
+
+			for tok := range strings.FieldsSeq(rel.Val) {
+				low := strings.ToLower(tok)
+				if _, dup := seen[low]; dup {
+					continue
+				}
+				if relFilter != nil && !relFilter(tok) {
+					continue
+				}
+				seen[low] = struct{}{}
+				writeTok(tok)
+			}
+			for _, v := range reqVals {
+				if _, present := seen[strings.ToLower(v)]; present {
+					continue
+				}
+				writeTok(v)
+			}
+			rebuilt := sb.String()
+			if relFilter != nil && !relFilter(rebuilt) {
+				rebuilt = prebuilt
+			}
+			sanitize.SetAttribute(attrs, "rel", rebuilt)
+		}
+
+		for _, tag := range activeTags {
+			slot := slots[tag]
+			if slot >= 0 && slot < len(wb.ModifyAttributes[tag]) && wb.ModifyAttributes[tag][slot] == nil {
+				wb.ModifyAttributes[tag][slot] = add
+			} else {
+				wb.ModifyAttributes[tag] = append(wb.ModifyAttributes[tag], add)
 			}
 		}
 		return nil
@@ -476,6 +513,8 @@ const DefaultIDPrefix = "user-content-"
 //
 // Passing an empty prefix uses [DefaultIDPrefix]. The transformation is
 // idempotent: values that already start with the prefix are not double-prefixed.
+// Prefix is validated during [sanitize.PolicyBuilder.Build] and must match
+// both [attr.ID] and [attr.Name].
 func PrefixIDs(b *sanitize.PolicyBuilder, prefix string) {
 	if b == nil {
 		return
@@ -483,6 +522,12 @@ func PrefixIDs(b *sanitize.PolicyBuilder, prefix string) {
 	if prefix == "" {
 		prefix = DefaultIDPrefix
 	}
+	b.OnBuild(func(*sanitize.PolicyBuilder) error {
+		if !attr.ID(prefix) || !attr.Name(prefix) {
+			return fmt.Errorf("policy PrefixIDs: invalid prefix %q (must match attr.ID and attr.Name)", prefix)
+		}
+		return nil
+	})
 	prefixVal := func(v string) string {
 		if v == "" || strings.HasPrefix(v, prefix) {
 			return v

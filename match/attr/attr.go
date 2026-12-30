@@ -89,7 +89,7 @@ var (
 		stepRelTok,
 		match.Opt(match.Repeat(1, uint(len(relToks)),
 			match.Combine(
-				match.ASCIISetWhiteSpace().StepBetween(1, math.MaxInt64),
+				match.ASCIISetWhiteSpace().Step(),
 				stepRelTok,
 			)))).Matcher()
 
@@ -103,39 +103,65 @@ var (
 		match.Exact("Z"),
 		match.Combine(match.Words("-", "+"), match.NonNegativeIntBetween(0, 23), stepTimemmss),
 	)
+
+	dirMatcher = match.WordsToLower("rtl", "ltr", "auto").Matcher()
+	// BCP 47 language tag structure: primary subtag (2-8 ASCII letters) followed
+	// by up to 4 subtags of 1-8 ASCII letters or digits separated by '-'.
+	langMatcher = match.Combine(
+		match.ASCIISetLetters().StepBetween(2, 8),
+		match.Repeat(0, 4, match.Combine(
+			match.Exact("-"),
+			match.ASCIISetLettersAndNumbers().StepBetween(1, 8),
+		)),
+	).Matcher()
+	coordsMatcher = match.Combine(
+		match.Integer(),
+		match.Repeat(0, math.MaxInt32,
+			match.Combine(match.Exact(","), match.Integer())),
+	).Matcher()
+	shapesMatcher      = match.WordsToLower("default", "circle", "rect", "poly").Matcher()
+	timeISO8601Matcher = match.CombineEager(
+		stepTimeYYYY,
+		stepTimeMM,
+		stepTimeDD,
+		stepTimehh,
+		stepTimemmss,
+		stepTimemmss,
+		match.Opt(stepTimeSfraction),
+		stepTimeZoneDelta,
+	).Matcher()
+	openMatcher              = match.WordsToLower("", "open").Matcher()
+	listTypeMatcher          = match.WordsToLower("circle", "disc", "square", "a", "A", "i", "I", "1").Matcher()
+	imgAlignMatcher          = match.WordsToLower("left", "right", "top", "texttop", "middle", "absmiddle", "baseline", "bottom", "absbottom").Matcher()
+	numberOrPercentMatcher   = match.CombineEager(match.NonNegativeInteger(), match.Exact("%")).Matcher()
+	cellAlignMatcher         = match.WordsToLower("center", "justify", "left", "right", "char").Matcher()
+	cellVerticalAlignMatcher = match.WordsToLower("baseline", "bottom", "middle", "top").Matcher()
+	thScopeMatcher           = match.WordsToLower("row", "col", "rowgroup", "colgroup").Matcher()
+	noWrapMatcher            = match.WordsToLower("", "nowrap").Matcher()
 )
 
-// Dir matches the "dir" attribute values: "rtl" or "ltr".
-var Dir = match.WordsToLower("rtl", "ltr").Matcher()
+// Dir matches the HTML "dir" attribute values: "rtl", "ltr", or "auto" (case-insensitively).
+func Dir(s string) bool { return dirMatcher(s) }
 
-// Lang matches language codes (2 to 20 ASCII letters or hyphens).
-var Lang = match.ASCIISetLetters().Insert('-').StepBetween(2, 20).Matcher() //nolint: mnd // Carried over from bluemonday.
+// Lang matches BCP 47-style language codes (e.g., "en", "en-US", "es-419", "zh-Hans-CN").
+func Lang(s string) bool { return len(s) <= 35 && langMatcher(s) }
 
 // FreeText matches text composed of [SafeRune] characters (or empty).
-var FreeText match.Matcher = func(s string) bool {
-	return matchAllRunes(s, &safeASCIIRune, SafeRune)
-}
+func FreeText(s string) bool { return matchAllRunes(s, &safeASCIIRune, SafeRune) }
 
 // Name matches non-empty alphanumeric characters, dashes, and underscores.
-var Name match.Matcher = func(s string) bool {
-	return len(s) > 0 && matchAllRunes(s, &nameASCIIRune, isNameRune)
-}
+func Name(s string) bool { return len(s) > 0 && matchAllRunes(s, &nameASCIIRune, isNameRune) }
 
 // Coords matches comma-separated integer coordinate strings (e.g., "1", "10,2", "2,30,4").
-var Coords = match.Combine(match.Integer(),
-	match.Opt(
-		match.Repeat(0, math.MaxInt32,
-			match.Combine(
-				match.Exact(","), match.Integer())),
-	)).Matcher()
+func Coords(s string) bool { return coordsMatcher(s) }
 
 // SpaceSeparatedTokens matches non-empty alphanumeric characters, dashes, underscores, and whitespace.
-var SpaceSeparatedTokens match.Matcher = func(s string) bool {
+func SpaceSeparatedTokens(s string) bool {
 	return len(s) > 0 && matchAllRunes(s, &spaceSepASCIIRune, isSpaceSeparatedTokenRune)
 }
 
 // Rel matches space-separated link relationship tokens (e.g., "nofollow", "noopener").
-var Rel match.Matcher = func(s string) bool {
+func Rel(s string) bool {
 	if s == "nofollow noreferrer ugc" {
 		return true
 	}
@@ -143,50 +169,39 @@ var Rel match.Matcher = func(s string) bool {
 }
 
 // Shapes matches the "shape" attribute values: "default", "circle", "rect", "poly".
-var Shapes = match.WordsToLower("default", "circle", "rect", "poly").Matcher()
+func Shapes(s string) bool { return shapesMatcher(s) }
 
 // ID matches non-empty HTML "id" attribute values (composed of non-space [SafeRune] characters).
-var ID match.Matcher = func(s string) bool {
-	return len(s) > 0 && matchAllRunes(s, &idASCIIRune, isIDRune)
-}
+func ID(s string) bool { return len(s) > 0 && matchAllRunes(s, &idASCIIRune, isIDRune) }
 
 // UseMap matches "#" followed by a non-empty [ID].
-var UseMap match.Matcher = func(s string) bool {
+func UseMap(s string) bool {
 	return len(s) > 1 && s[0] == '#' && matchAllRunes(s[1:], &idASCIIRune, isIDRune)
 }
 
 // TimeISO8601 matches ISO 8601-like date-time strings.
-var TimeISO8601 = match.CombineEager(
-	stepTimeYYYY,
-	stepTimeMM,
-	stepTimeDD,
-	stepTimehh,
-	stepTimemmss,
-	stepTimemmss,
-	match.Opt(stepTimeSfraction),
-	stepTimeZoneDelta,
-).Matcher()
+func TimeISO8601(s string) bool { return timeISO8601Matcher(s) }
 
 // Open matches an empty string or "open" (case-insensitively), for boolean attributes like "open".
-var Open = match.WordsToLower("", "open").Matcher()
+func Open(s string) bool { return openMatcher(s) }
 
 // ListType matches list style types ("circle", "disc", "square", "a", "A", "i", "I", "1").
-var ListType = match.WordsToLower("circle", "disc", "square", "a", "A", "i", "I", "1").Matcher()
+func ListType(s string) bool { return listTypeMatcher(s) }
 
 // ImgAlign matches image alignment values (e.g., "left", "right", "top", "middle", "bottom").
-var ImgAlign = match.WordsToLower("left", "right", "top", "texttop", "middle", "absmiddle", "baseline", "bottom", "absbottom").Matcher()
+func ImgAlign(s string) bool { return imgAlignMatcher(s) }
 
 // NumberOrPercent matches non-negative ASCII integers or percentages (e.g., "10", "100%").
-var NumberOrPercent = match.CombineEager(match.NonNegativeInteger(), match.Exact("%")).Matcher()
+func NumberOrPercent(s string) bool { return numberOrPercentMatcher(s) }
 
 // CellAlign matches table cell horizontal alignment values ("center", "justify", "left", "right", "char").
-var CellAlign = match.WordsToLower("center", "justify", "left", "right", "char").Matcher()
+func CellAlign(s string) bool { return cellAlignMatcher(s) }
 
 // CellVerticalAlign matches table cell vertical alignment values ("baseline", "bottom", "middle", "top").
-var CellVerticalAlign = match.WordsToLower("baseline", "bottom", "middle", "top").Matcher()
+func CellVerticalAlign(s string) bool { return cellVerticalAlignMatcher(s) }
 
 // THScope matches table header scope values ("row", "col", "rowgroup", "colgroup").
-var THScope = match.WordsToLower("row", "col", "rowgroup", "colgroup").Matcher()
+func THScope(s string) bool { return thScopeMatcher(s) }
 
 // NoWrap matches an empty string or "nowrap" (case-insensitively).
-var NoWrap = match.WordsToLower("", "nowrap").Matcher()
+func NoWrap(s string) bool { return noWrapMatcher(s) }

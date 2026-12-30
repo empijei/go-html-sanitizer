@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/empijei/go-html-sanitizer/match"
+	"github.com/empijei/go-html-sanitizer/internal/uriattrs"
 	"github.com/empijei/go-html-sanitizer/match/attr"
 	"github.com/empijei/go-html-sanitizer/policies"
 	"github.com/empijei/go-html-sanitizer/sanitize"
@@ -89,7 +90,7 @@ func buildDynamicPolicy(tagBits uint64, attrBits uint64, flags uint8) (*sanitize
 				continue
 			}
 			// Only allow URI-bearing attributes on tags where they are valid URI attributes.
-			if uriBearingAttrs[aName] && !tagURIAttributes[tag][aName] {
+			if _, isURI := uriattrs.Lookup(tag, aName); uriBearingAttrs[aName] && !isURI {
 				continue
 			}
 			amap[aName] = safeFilterForAttr(aName)
@@ -126,9 +127,9 @@ func buildDynamicPolicy(tagBits uint64, attrBits uint64, flags uint8) (*sanitize
 	}
 
 	if enableModifiers {
-		policies.AddAttributeCrossOrigin(b)
-		policies.AddAttributeRel(b)
-		policies.AddAttributeTarget(b)
+		policies.AddCrossOrigin(b)
+		policies.AddRel(b)
+		policies.AddTarget(b)
 		if allowIframe, ok := b.Allow["iframe"]; ok {
 			// Ensure sandbox attribute is allowed so the modifier's value survives filtering.
 			allowIframe["sandbox"] = sanitize.AnyValue

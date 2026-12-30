@@ -78,6 +78,10 @@ func (t *trie) insert(w string) {
 
 func (t *trie) match(s string, start int) (advance int, ok bool) {
 	cur := t
+	lastFinal := -1
+	if cur.final {
+		lastFinal = start
+	}
 	for start < len(s) {
 		var r rune
 		var size int
@@ -92,10 +96,16 @@ func (t *trie) match(s string, start int) (advance int, ok bool) {
 		}
 		child := cur.findChild(r)
 		if child == nil {
-			return start, cur.final
+			break
 		}
 		cur = child
 		start += size
+		if cur.final {
+			lastFinal = start
+		}
 	}
-	return start, cur.final
+	if lastFinal >= 0 {
+		return lastFinal, true
+	}
+	return start, false
 }

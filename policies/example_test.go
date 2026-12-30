@@ -2,7 +2,6 @@ package policies_test
 
 import (
 	"fmt"
-	"maps"
 	"net/url"
 
 	"github.com/empijei/go-html-sanitizer/policies"
@@ -23,7 +22,7 @@ func ExampleUserGeneratedContent() {
 
 func ExampleBase() {
 	b := policies.Base()
-	maps.Copy(b.Allow, policies.AllowLists())
+	b.Allow.Add(policies.AllowLists())
 	b.Allow["a"] = sanitize.Attributes{"href": sanitize.AnyValue}
 	b.Must["a"] = sanitize.Attributes{"href": sanitize.AnyValue}
 

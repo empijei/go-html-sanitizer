@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/empijei/go-html-sanitizer/internal/uriattrs"
 	"github.com/empijei/go-html-sanitizer/sanitize"
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -151,37 +152,11 @@ var bodyContextNode = &html.Node{
 	Data:     "body",
 }
 
-// tagURIAttributes maps each tag to the exact set of URI attributes governed by
-// sanitize/uris.go and policies/urls.go.
-var tagURIAttributes = map[string]map[string]bool{
-	"a":          {"href": true, "ping": true},
-	"area":       {"href": true, "ping": true},
-	"audio":      {"src": true},
-	"base":       {"href": true},
-	"blockquote": {"cite": true},
-	"button":     {"formaction": true},
-	"del":        {"cite": true},
-	"embed":      {"src": true},
-	"form":       {"action": true},
-	"iframe":     {"src": true, "longdesc": true},
-	"img":        {"src": true, "srcset": true, "longdesc": true, "usemap": true},
-	"input":      {"src": true, "formaction": true, "usemap": true},
-	"ins":        {"cite": true},
-	"link":       {"href": true, "imagesrcset": true},
-	"object":     {"data": true, "codebase": true, "archive": true, "classid": true, "usemap": true},
-	"q":          {"cite": true},
-	"script":     {"src": true},
-	"source":     {"src": true, "srcset": true},
-	"track":      {"src": true},
-	"video":      {"src": true, "poster": true},
-	"body":       {"background": true},
-	"table":      {"background": true},
-	"td":         {"background": true},
-	"th":         {"background": true},
-	"tr":         {"background": true},
-	"thead":      {"background": true},
-	"tbody":      {"background": true},
-	"tfoot":      {"background": true},
+func lookupURIKind(tag, key, local string) (uriattrs.Kind, bool) {
+	if k, ok := uriattrs.Lookup(tag, key); ok {
+		return k, true
+	}
+	return uriattrs.Lookup(tag, local)
 }
 
 func mustBuildFuzz(b *sanitize.PolicyBuilder) *sanitize.Policy {
@@ -589,15 +564,22 @@ func verifyAttrSecurity(t *testing.T, spec *policySpec, label, rawInput, sanitiz
 	}
 
 	// URI checks.
-	if uriBearingAttrs[lowerKey] || uriBearingAttrs[lowerLocal] {
-		if opts.checkNoURIs && tagURIAttributes[tag][lowerLocal] {
+	uriKind, isURIAttr := lookupURIKind(tag, lowerKey, lowerLocal)
+	if isURIAttr || uriBearingAttrs[lowerKey] || uriBearingAttrs[lowerLocal] {
+		if opts.checkNoURIs && isURIAttr {
 			t.Fatalf("[%s] URI attribute %q=%q survived when URIs should be blocked on <%s>!\ninput: %q\nsanitized: %q",
 				label, key, a.Val, tag, rawInput, sanitized)
 		}
-		if tagURIAttributes[tag][lowerLocal] {
-			if lowerLocal == "srcset" || lowerLocal == "imagesrcset" {
+		if isURIAttr {
+			switch uriKind {
+			case uriattrs.Blocked:
+				t.Fatalf("[%s] blocked URI attribute %q=%q survived on <%s>!\ninput: %q\nsanitized: %q",
+					label, key, a.Val, tag, rawInput, sanitized)
+			case uriattrs.ResourceSet:
 				verifySrcsetValue(t, label, rawInput, sanitized, tag, key, a.Val, opts)
-			} else {
+			case uriattrs.Fragment:
+				verifyFragmentValue(t, label, rawInput, sanitized, tag, key, a.Val)
+			default:
 				verifyURIValue(t, label, rawInput, sanitized, tag, key, a.Val, opts)
 			}
 		} else {
@@ -628,6 +610,14 @@ func verifyNoDangerousScheme(t *testing.T, label, rawInput, sanitized, tag, attr
 			t.Fatalf("[%s] dangerous URI scheme %q survived in <%s %s=%q>!\ninput: %q\nsanitized: %q",
 				label, badScheme, tag, attr, val, rawInput, sanitized)
 		}
+	}
+}
+
+func verifyFragmentValue(t *testing.T, label, rawInput, sanitized, tag, attr, val string) {
+	t.Helper()
+	if len(val) < 2 || val[0] != '#' || strings.ContainsAny(val, " \t\n\r\f") {
+		t.Fatalf("[%s] invalid fragment URI %q survived in <%s %s=%q>!\ninput: %q\nsanitized: %q",
+			label, val, tag, attr, val, rawInput, sanitized)
 	}
 }
 

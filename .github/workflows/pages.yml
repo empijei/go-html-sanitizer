@@ -24,7 +24,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version-file: playground/go.mod
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
@@ -40,7 +40,7 @@ jobs:
           else
             cp "$GOROOT/misc/wasm/wasm_exec.js" _site/
           fi
-          GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o _site/playground.wasm ./playground
+          GOOS=js GOARCH=wasm go -C playground build -trimpath -ldflags="-s -w" -o ../_site/playground.wasm .
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3

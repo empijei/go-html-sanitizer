@@ -49,7 +49,3 @@ func TestASCIISet_Negate(t *testing.T) {
 	check(t, match.ASCIISetLetters().StepBetween(5, 2), "ab", false)
 	check(t, match.ASCIISetLetters().StepBetween(-1, 2), "ab", false)
 }
-
-// TODO: GEMINI:
-// Add tests to cover ASCIISet methods Negate, Union, ASCIISetLetters,
-// ASCIISetLettersAndNumbers, ASCIISetWhiteSpace

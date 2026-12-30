@@ -295,9 +295,10 @@ func tokenizeStyleAttrWithHook(val string, onMalformed func(detail string)) iter
 					return
 				}
 				if inQuote != 0 {
-					if b == inQuote {
+					switch b {
+					case inQuote:
 						inQuote = 0
-					} else if b == '\n' || b == '\r' || b == '\f' || b == ';' || b == '!' {
+					case '\n', '\r', '\f', ';', '!':
 						malformed("invalid character inside CSS string")
 						return
 					}
@@ -370,7 +371,7 @@ func parseStyleDecl(decl string) (tok StyleToken, detail string, ok bool) {
 		return StyleToken{}, "invalid !important suffix for property " + prop, false
 	}
 
-	expr := strings.TrimSpace(rawExpr)
+	expr := trimCSSSpace(rawExpr)
 	if expr == "" {
 		return StyleToken{}, "empty CSS expression for property " + prop, false
 	}

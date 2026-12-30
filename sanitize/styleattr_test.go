@@ -5,13 +5,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/empijei/tst"
+	"github.com/empijei/go-html-sanitizer/internal/testutil"
 )
 
 func TestTokenizeStyleAttr(t *testing.T) {
 	t.Parallel()
 	t.Run("simple", func(t *testing.T) {
-		a := tst.Go(t)
 		in := "color: white ; position :absolute !important; font-family: sans-serif !important "
 		want := []StyleToken{
 			{Property: "color", Expression: "white"},
@@ -19,10 +18,9 @@ func TestTokenizeStyleAttr(t *testing.T) {
 			{Property: "font-family", Expression: "sans-serif", Important: true},
 		}
 		got := slices.Collect(tokenizeStyleAttr(in))
-		a.Is(want, got)
+		testutil.Equal(t, want, got)
 	})
 	t.Run("complex", func(t *testing.T) {
-		a := tst.Go(t)
 		in := ` font-FamIly : "Fira Code",
 monospace ;position :absolute;
 	color:    #fff !important; property with space: true; property-without-value:; prop: value is weird and ! has bangs`
@@ -33,87 +31,83 @@ monospace`},
 			{Property: "color", Expression: "#fff", Important: true},
 		}
 		got := slices.Collect(tokenizeStyleAttr(in))
-		a.Is(want, got)
+		testutil.Equal(t, want, got)
 	})
 	t.Run("hardening discards unexpected syntax without recovery", func(t *testing.T) {
-		a := tst.Go(t)
 		// Cleanly delimited invalid declaration 'x;' is skipped; valid declaration is kept;
 		// @-rule immediately aborts parsing so nothing after it is parsed.
 		in := `x; color: red !IMPORTANT; @unsupported { splines: reticulating } font-size: 12px`
 		want := []StyleToken{
 			{Property: "color", Expression: "red", Important: true},
 		}
-		a.Is(want, slices.Collect(tokenizeStyleAttr(in)))
+		testutil.Equal(t, want, slices.Collect(tokenizeStyleAttr(in)))
 
 		// Comments, backslash escapes, braces, and control chars abort immediately.
-		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`/* leading */ color: red`)))
-		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`background: u/**/rl(https://example.com)`)))
-		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`font-size: 12px !/**/important`)))
-		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`background: \75 rl(x); color: red`)))
-		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`color: red*/; font-size: 12px`)))
-		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`{ color: red }; font-size: 12px`)))
-		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr("color: red\x00; font-size: 12px")))
-		a.Is([]StyleToken{{Property: "color", Expression: "red"}}, slices.Collect(tokenizeStyleAttr(`color: red; margin: 1px /* unclosed`)))
+		testutil.Equal(t, []StyleToken(nil), slices.Collect(tokenizeStyleAttr(`/* leading */ color: red`)))
+		testutil.Equal(t, []StyleToken(nil), slices.Collect(tokenizeStyleAttr(`background: u/**/rl(https://example.com)`)))
+		testutil.Equal(t, []StyleToken(nil), slices.Collect(tokenizeStyleAttr(`font-size: 12px !/**/important`)))
+		testutil.Equal(t, []StyleToken(nil), slices.Collect(tokenizeStyleAttr(`background: \75 rl(x); color: red`)))
+		testutil.Equal(t, []StyleToken(nil), slices.Collect(tokenizeStyleAttr(`color: red*/; font-size: 12px`)))
+		testutil.Equal(t, []StyleToken(nil), slices.Collect(tokenizeStyleAttr(`{ color: red }; font-size: 12px`)))
+		testutil.Equal(t, []StyleToken(nil), slices.Collect(tokenizeStyleAttr("color: red\x00; font-size: 12px")))
+		testutil.Equal(t, []StyleToken{{Property: "color", Expression: "red"}}, slices.Collect(tokenizeStyleAttr(`color: red; margin: 1px /* unclosed`)))
 	})
 	t.Run("unsafe expressions blocked by Style even with name-only filter", func(t *testing.T) {
-		a := tst.Go(t)
-		p := a.Do((&PolicyBuilder{
+		p := (&PolicyBuilder{
 			Allow: Filter{
 				"span": NoAttributes,
 			},
 			Style: func(_ TagName, tok StyleToken) bool {
 				return tok.Property == "color" || tok.Property == "background" || tok.Property == "behavior"
 			},
-		}).Build())
-		a.Is(`<span>x</span>`, p.SanitizeString(`<span style="color: url(https://example.com/a)">x</span>`))
-		a.Is(`<span>x</span>`, p.SanitizeString(`<span style="color: expression(1)">x</span>`))
-		a.Is(`<span>x</span>`, p.SanitizeString(`<span style="background: image-set(x)">x</span>`))
-		a.Is(`<span>x</span>`, p.SanitizeString(`<span style="background: image(x)">x</span>`))
-		a.Is(`<span>x</span>`, p.SanitizeString(`<span style="background: src('https://example.com/a')">x</span>`))
-		a.Is(`<span>x</span>`, p.SanitizeString(`<span style="background: -moz-element(#secret)">x</span>`))
-		a.Is(`<span>x</span>`, p.SanitizeString(`<span style="background: element(#secret)">x</span>`))
-		a.Is(`<span>x</span>`, p.SanitizeString(`<span style="color: attr(data-secret)">x</span>`))
-		a.Is(`<span>x</span>`, p.SanitizeString(`<span style="behavior: x">x</span>`))
-		a.Is(`<span style="color: red">x</span>`, p.SanitizeString(`<span style="color: red">x</span>`))
+		}).MustBuild()
+		testutil.Equal(t, `<span>x</span>`, p.SanitizeString(`<span style="color: url(https://example.com/a)">x</span>`))
+		testutil.Equal(t, `<span>x</span>`, p.SanitizeString(`<span style="color: expression(1)">x</span>`))
+		testutil.Equal(t, `<span>x</span>`, p.SanitizeString(`<span style="background: image-set(x)">x</span>`))
+		testutil.Equal(t, `<span>x</span>`, p.SanitizeString(`<span style="background: image(x)">x</span>`))
+		testutil.Equal(t, `<span>x</span>`, p.SanitizeString(`<span style="background: src('https://example.com/a')">x</span>`))
+		testutil.Equal(t, `<span>x</span>`, p.SanitizeString(`<span style="background: -moz-element(#secret)">x</span>`))
+		testutil.Equal(t, `<span>x</span>`, p.SanitizeString(`<span style="background: element(#secret)">x</span>`))
+		testutil.Equal(t, `<span>x</span>`, p.SanitizeString(`<span style="color: attr(data-secret)">x</span>`))
+		testutil.Equal(t, `<span>x</span>`, p.SanitizeString(`<span style="behavior: x">x</span>`))
+		testutil.Equal(t, `<span style="color: red">x</span>`, p.SanitizeString(`<span style="color: red">x</span>`))
 
 		// Legacy dangerous properties must also be blocked even if accepted by filter.
-		pLegacy := a.Do((&PolicyBuilder{
+		pLegacy := (&PolicyBuilder{
 			Allow: Filter{"span": NoAttributes},
 			Style: func(_ TagName, _ StyleToken) bool { return true },
-		}).Build())
-		a.Is(`<span>x</span>`, pLegacy.SanitizeString(`<span style="-ms-behavior: x; binding: y; -o-link: z; -o-link-source: w">x</span>`))
+		}).MustBuild()
+		testutil.Equal(t, `<span>x</span>`, pLegacy.SanitizeString(`<span style="-ms-behavior: x; binding: y; -o-link: z; -o-link-source: w">x</span>`))
 	})
 
 	t.Run("malformed parens, brackets, and quotes abort without smuggling", func(t *testing.T) {
-		a := tst.Go(t)
-		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`background: foo(bar; color: red); font-size: 12px`)))
-		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`background: foo(bar! color: red); font-size: 12px`)))
-		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`font-family: "a; color: red"; font-size: 12px`)))
-		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`font-family: "a!important"; font-size: 12px`)))
-		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr("font-family: \"a\nb\"; font-size: 12px")))
+		testutil.Equal(t, []StyleToken(nil), slices.Collect(tokenizeStyleAttr(`background: foo(bar; color: red); font-size: 12px`)))
+		testutil.Equal(t, []StyleToken(nil), slices.Collect(tokenizeStyleAttr(`background: foo(bar! color: red); font-size: 12px`)))
+		testutil.Equal(t, []StyleToken(nil), slices.Collect(tokenizeStyleAttr(`font-family: "a; color: red"; font-size: 12px`)))
+		testutil.Equal(t, []StyleToken(nil), slices.Collect(tokenizeStyleAttr(`font-family: "a!important"; font-size: 12px`)))
+		testutil.Equal(t, []StyleToken(nil), slices.Collect(tokenizeStyleAttr("font-family: \"a\nb\"; font-size: 12px")))
 		// Interleaved/mismatched nesting order must be rejected.
-		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: ([)]; color: red`)))
-		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: [(]); color: red`)))
+		testutil.Equal(t, []StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: ([)]; color: red`)))
+		testutil.Equal(t, []StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: [(]); color: red`)))
 		// Excessively deep nesting must be rejected.
 		deep := "width: " + strings.Repeat("(", maxCSSNestingDepth+1) + "1px" + strings.Repeat(")", maxCSSNestingDepth+1)
-		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(deep)))
+		testutil.Equal(t, []StyleToken(nil), slices.Collect(tokenizeStyleAttr(deep)))
 	})
 
 	t.Run("square bracket blocks are balanced and fail closed on malformed syntax", func(t *testing.T) {
-		a := tst.Go(t)
 		got := slices.Collect(tokenizeStyleAttr(`grid-template-columns: [main-start] 1fr [main-end]; color: red`))
 		want := []StyleToken{
 			{Property: "grid-template-columns", Expression: "[main-start] 1fr [main-end]"},
 			{Property: "color", Expression: "red"},
 		}
-		a.Is(want, got)
+		testutil.Equal(t, want, got)
 
 		// Unclosed '[' or ';'/'!' inside '[...]' or unmatched ']' aborts immediately.
-		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: [a; color: red`)))
-		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: [a; color: red]; font-size: 12px`)))
-		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: [a!important]; font-size: 12px`)))
-		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: a]; font-size: 12px`)))
-		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: [a`)))
+		testutil.Equal(t, []StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: [a; color: red`)))
+		testutil.Equal(t, []StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: [a; color: red]; font-size: 12px`)))
+		testutil.Equal(t, []StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: [a!important]; font-size: 12px`)))
+		testutil.Equal(t, []StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: a]; font-size: 12px`)))
+		testutil.Equal(t, []StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: [a`)))
 	})
 }
 
@@ -130,10 +124,10 @@ monospace ;position :absolute;
 			if strings.Contains(tok.Property, ":") {
 				t.Errorf("property contains ':': %q", tok.Property)
 			}
-			if trimmed := strings.TrimSpace(tok.Property); trimmed != tok.Property {
+			if trimmed := trimCSSSpace(tok.Property); trimmed != tok.Property {
 				t.Errorf("failed to trim property: %q %q", tok.Property, trimmed)
 			}
-			if trimmed := strings.TrimSpace(tok.Expression); trimmed != tok.Expression {
+			if trimmed := trimCSSSpace(tok.Expression); trimmed != tok.Expression {
 				t.Errorf("failed to trim value: %q %q", tok.Expression, trimmed)
 			}
 			if strings.Contains(tok.Expression, "!") {

@@ -93,15 +93,9 @@ import (
 // links, tables, and images, while blocking scripts, event handlers, dangerous
 // tags, http:// URLs, and inline styles.
 //
-// Customize the builder as needed, then call Build() to obtain an immutable,
-// concurrency-safe *sanitize.Policy.
-var ugcp = func() *sanitize.Policy {
-	p, err := policies.UserGeneratedContent().Build()
-	if err != nil {
-		panic(err)
-	}
-	return p
-}()
+// Customize the builder as needed, then call MustBuild() (or Build() to handle
+// errors explicitly) to obtain an immutable, concurrency-safe *sanitize.Policy.
+var ugcp = policies.UserGeneratedContent().MustBuild()
 
 func Sanitize(untrusted string) (trusted string) {
 	return ugcp.SanitizeString(untrusted)
@@ -160,11 +154,13 @@ Start custom policies from `policies.Base()` (which pre-configures `policies.New
   `Build()` rejects `nil` `AttributeFilter` entries so omitted filters never fail open.
 - Use `sanitize.Attributes` as a shorthand for `map[sanitize.AttributeName]sanitize.AttributeFilter`.
 - Use `PolicyBuilder.Clone()` to derive variants from a shared builder without mutating it.
+- Use `Filter.Add(other)` to merge tag/attribute maps (overwriting colliding attributes
+  while preserving sibling attributes and keeping existing attributes when `other` maps
+  a tag to `sanitize.NoAttributes`).
 - Compose built-in tag groups (`AllowLists`, `AllowImages`, `AllowTables`, `AllowGlobalStandard`)
-  and security modifiers (`AddAttributeCrossOrigin`, `AddAttributeRel`, `AddAttributeTarget`,
-  `AddIFrameSandbox`, `PrefixIDs`) from `policies`. Note: call `AddAttributeTarget` and
-  `AddAttributeRel` **after** configuring the relevant tags in `Allow` (`AddIFrameSandbox`
-  and `AddAttributeCrossOrigin` fail closed via `Must` regardless of call order).
+  and security modifiers (`AddCrossOrigin`, `AddRel`, `AddTarget`,
+  `AddIFrameSandbox`, `PrefixIDs`) from `policies`. All modifiers reconcile their
+  `Allow`/`Must` rules automatically during `Build()` regardless of call order.
 
 ```go
 import (
@@ -312,8 +308,9 @@ and recovered panics inside user-provided modifiers or matchers—fail closed:
   `dst` encounters an I/O error.
 
 To observe sanitization errors in production or trace every keep/drop/unwrap/remove/modify
-decision while debugging, pass a `*sanitize.Inspector` to `SanitizeInspect` (or use
-`sanitize.LogInspector(w)` to stream diagnostic lines directly to an `io.Writer`):
+decision while debugging, pass a `*sanitize.Inspector` to `SanitizeInspect`,
+`SanitizeStringInspect`, or `SanitizeBytesInspect` (or use `sanitize.LogInspector(w)` to
+stream diagnostic lines directly to an `io.Writer`):
 
 ```go
 // Production error logging (OnEvent is nil -> zero per-node overhead):
@@ -373,7 +370,7 @@ This library is designed to protect against Cross-Site Scripting (XSS) and other
 better on medium and large inputs, bluemonday is slightly faster and uses slightly less
 memory (albeit with more allocations) on very small inputs.
 
-Evaluated on an Apple M4 Pro CPU (`go test -run=^$ -bench=BenchmarkReal -benchmem ./policies`).
+Evaluated on an Apple M4 Pro CPU (`go -C benchmarks test -run=^$ -bench=BenchmarkReal -benchmem ./...`).
 
 | Input  | Size  |
 | :----- | ----: |
@@ -416,8 +413,8 @@ Evaluated on an Apple M4 Pro CPU (`go test -run=^$ -bench=BenchmarkReal -benchme
 
 ## Playground
 
-This module comes with a playground (`go run ./playground`) that allows you to
+This module comes with a playground (`go -C playground run .`) that allows you to
 experiment with your policy to see how it works, inspect keep/drop decisions, and compare
 results with tokenizer-based sanitizers like bluemonday.
 
-![Screenshot of the playground showing a simple HTML payload](./playground.png)
+![Screenshot of the playground showing a simple HTML payload](./playground/playground.png)

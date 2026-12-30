@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/empijei/go-html-sanitizer/internal/uriattrs"
 	"github.com/empijei/go-html-sanitizer/match"
 	"github.com/empijei/go-html-sanitizer/sanitize"
 )
@@ -110,66 +111,42 @@ func (u *URIs) ValidateURIs() error {
 // ValidateURI validates a single attribute value directly without allocating a
 // closure, used as a fast path by [sanitize.Policy].
 func (u *URIs) ValidateURI(tag sanitize.TagName, attr sanitize.AttributeName, raw string) (applies bool, ok bool) {
-	if !isURIAttributeName(attr) {
+	v, exists := uriattrs.Lookup(tag, attr)
+	if !exists {
 		return false, true
 	}
 	if attr == "xml:base" {
 		return true, false
 	}
-	if attr == "xlink:href" {
-		return true, u.validForType(raw, uriExternal)
-	}
-	v, exists := uriTypes[tag][attr]
-	if !exists {
-		return false, true
-	}
 	if u == nil {
 		return true, false
 	}
 	switch v {
-	case uriBlocked:
+	case uriattrs.Blocked:
 		return true, false
-	case uriExternal, uriResource, uriImageResource:
+	case uriattrs.External, uriattrs.Resource, uriattrs.ImageResource, uriattrs.Fragment:
 		return true, u.validForType(raw, v)
-	case uriResourceSet:
+	case uriattrs.ResourceSet:
 		return true, u.validSet(raw)
 	}
 	return true, false
 }
 
-func isURIAttributeName(attr sanitize.AttributeName) bool {
-	switch attr {
-	case "href", "src", "srcset", "cite", "action", "formaction", "poster",
-		"data", "background", "ping", "attributionsrc", "usemap", "longdesc", "imagesrcset",
-		"srcdoc", "content", "value", "code", "codebase", "archive", "classid",
-		"manifest", "profile", "dynsrc", "lowsrc", "pluginspage", "pluginurl",
-		"xlink:href", "xml:base":
-		return true
-	}
-	return false
-}
-
 // Validator implements [sanitize.URIs].
 func (u *URIs) Validator(tag sanitize.TagName, attr sanitize.AttributeName) (validator sanitize.AttributeFilter, applies bool) {
-	if attr == "xml:base" {
-		return func(string) bool { return false }, true
-	}
-	if attr == "xlink:href" {
-		return func(raw string) bool { return u.validForType(raw, uriExternal) }, true
-	}
-	v, ok := uriTypes[tag][attr]
+	v, ok := uriattrs.Lookup(tag, attr)
 	if !ok {
 		return nil, false
 	}
-	if u == nil {
+	if attr == "xml:base" || u == nil {
 		return func(string) bool { return false }, true
 	}
 	switch v {
-	case uriBlocked:
+	case uriattrs.Blocked:
 		return func(string) bool { return false }, true
-	case uriExternal, uriResource, uriImageResource:
+	case uriattrs.External, uriattrs.Resource, uriattrs.ImageResource, uriattrs.Fragment:
 		return func(raw string) bool { return u.validForType(raw, v) }, true
-	case uriResourceSet:
+	case uriattrs.ResourceSet:
 		return u.validSet, true
 	}
 	// Should not happen
@@ -180,34 +157,30 @@ func (u *URIs) Validator(tag sanitize.TagName, attr sanitize.AttributeName) (val
 // explanation when a URI or srcset attribute is rejected. It is only called
 // when [sanitize.Inspector.OnEvent] is enabled.
 func (u *URIs) ExplainURI(tag sanitize.TagName, attr sanitize.AttributeName, raw string) (applies bool, ok bool, reason string) {
-	if attr == "xml:base" {
-		return true, false, "xml:base attribute is always blocked"
-	}
-	if attr == "xlink:href" {
-		valid, msg := u.explainForType(raw, uriExternal)
-		return true, valid, msg
-	}
-	v, exists := uriTypes[tag][attr]
+	v, exists := uriattrs.Lookup(tag, attr)
 	if !exists {
 		return false, true, ""
+	}
+	if attr == "xml:base" {
+		return true, false, "xml:base attribute is always blocked"
 	}
 	if u == nil {
 		return true, false, "nil URIs policy"
 	}
 	switch v {
-	case uriBlocked:
+	case uriattrs.Blocked:
 		return true, false, fmt.Sprintf("%s.%s attribute is always blocked", tag, attr)
-	case uriExternal, uriResource, uriImageResource:
+	case uriattrs.External, uriattrs.Resource, uriattrs.ImageResource, uriattrs.Fragment:
 		valid, msg := u.explainForType(raw, v)
 		return true, valid, msg
-	case uriResourceSet:
+	case uriattrs.ResourceSet:
 		valid, msg := u.explainSet(raw)
 		return true, valid, msg
 	}
 	return true, false, "unsupported URI attribute type"
 }
 
-func (u *URIs) explainForType(rawurl string, kind uriType) (bool, string) {
+func (u *URIs) explainForType(rawurl string, kind uriattrs.Kind) (bool, string) {
 	if u == nil {
 		return false, "nil URIs policy"
 	}
@@ -230,6 +203,12 @@ func (u *URIs) explainForType(rawurl string, kind uriType) (bool, string) {
 	if pu.String() != rawurl {
 		return false, "URL is not in canonical form (contains unescaped characters or non-lowercase scheme)"
 	}
+	if kind == uriattrs.Fragment {
+		if pu.Scheme == "" && pu.Host == "" && pu.Path == "" && !pu.ForceQuery && pu.RawQuery == "" && pu.Fragment != "" {
+			return true, ""
+		}
+		return false, "usemap must be a same-document #fragment reference"
+	}
 	if pu.Scheme == "" {
 		if pu.Host != "" || strings.HasPrefix(rawurl, "//") {
 			return false, "protocol-relative URLs are not allowed"
@@ -251,11 +230,11 @@ func (u *URIs) explainForType(rawurl string, kind uriType) (bool, string) {
 			return false, "userinfo credentials are not allowed in URL"
 		}
 	case "data":
-		if kind != uriImageResource && kind != uriResourceSet {
+		if kind != uriattrs.ImageResource && kind != uriattrs.ResourceSet {
 			return false, "data: URIs are only allowed on image attributes"
 		}
 	case "mailto":
-		if kind != uriExternal {
+		if kind != uriattrs.External {
 			return false, "mailto: URIs are only allowed on external navigational attributes"
 		}
 	}
@@ -336,7 +315,7 @@ func (u *URIs) explainSet(attrVal string) (bool, string) {
 			if urlPart == "" || strings.HasSuffix(urlPart, ",") {
 				return false, "empty candidate or consecutive commas in srcset"
 			}
-			if ok, reason := u.explainForType(urlPart, uriResourceSet); !ok {
+			if ok, reason := u.explainForType(urlPart, uriattrs.ResourceSet); !ok {
 				return false, fmt.Sprintf("srcset candidate %q: %s", urlPart, reason)
 			}
 			count++
@@ -345,7 +324,7 @@ func (u *URIs) explainSet(attrVal string) (bool, string) {
 			}
 			continue
 		}
-		if ok, reason := u.explainForType(urlPart, uriResourceSet); !ok {
+		if ok, reason := u.explainForType(urlPart, uriattrs.ResourceSet); !ok {
 			return false, fmt.Sprintf("srcset candidate %q: %s", urlPart, reason)
 		}
 		count++
@@ -372,7 +351,7 @@ func (u *URIs) explainSet(attrVal string) (bool, string) {
 }
 
 func (u *URIs) valid(rawurl string) bool {
-	return u.validForType(rawurl, uriImageResource)
+	return u.validForType(rawurl, uriattrs.ImageResource)
 }
 
 // safePathTable marks ASCII bytes that net/url.URL.String never escapes in paths.
@@ -416,7 +395,7 @@ func isSafePathOrFrag(s string, allowQuestion bool) bool {
 		if b >= 128 {
 			return false
 		}
-		if !safePathTable[b] && !(allowQuestion && b == '?') {
+		if !safePathTable[b] && (!allowQuestion || b != '?') {
 			return false
 		}
 	}
@@ -520,9 +499,24 @@ func scanLowerScheme(rawurl string) (scheme string, ok bool) {
 	return "", false
 }
 
-func (u *URIs) validForType(rawurl string, kind uriType) bool {
+func (u *URIs) validForType(rawurl string, kind uriattrs.Kind) bool {
 	if u == nil || rawurl == "" {
 		return false
+	}
+	if kind == uriattrs.Fragment {
+		if rawurl[0] != '#' || len(rawurl) == 1 {
+			return false
+		}
+		if isSafePathOrFrag(rawurl[1:], true) {
+			return true
+		}
+		if containsWhiteSpace(rawurl) {
+			return false
+		}
+		pu, err := url.Parse(rawurl)
+		return err == nil && pu.String() == rawurl &&
+			pu.Scheme == "" && pu.Host == "" && pu.Path == "" &&
+			!pu.ForceQuery && pu.RawQuery == "" && pu.Fragment != ""
 	}
 	// Zero-allocation fast paths for the most common URL shapes:
 	// fragments (#...), root-relative paths (/... not //...), disallowed
@@ -586,11 +580,11 @@ func (u *URIs) validForType(rawurl string, kind uriType) bool {
 			return false
 		}
 	case "data":
-		if kind != uriImageResource && kind != uriResourceSet {
+		if kind != uriattrs.ImageResource && kind != uriattrs.ResourceSet {
 			return false
 		}
 	case "mailto":
-		if kind != uriExternal {
+		if kind != uriattrs.External {
 			return false
 		}
 	}
@@ -636,7 +630,7 @@ func (u *URIs) validSet(attrVal string) (keep bool) {
 			if urlPart == "" || strings.HasSuffix(urlPart, ",") {
 				return false
 			}
-			if !u.validForType(urlPart, uriResourceSet) {
+			if !u.validForType(urlPart, uriattrs.ResourceSet) {
 				return false
 			}
 			count++
@@ -647,7 +641,7 @@ func (u *URIs) validSet(attrVal string) (keep bool) {
 			continue
 		}
 
-		if !u.validForType(urlPart, uriResourceSet) {
+		if !u.validForType(urlPart, uriattrs.ResourceSet) {
 			return false
 		}
 		count++
@@ -777,56 +771,4 @@ func filterDataURIs(u *url.URL) (valid bool) {
 	}
 	_, err := base64.StdEncoding.DecodeString(cleaned)
 	return err == nil
-}
-
-type uriType uint
-
-const (
-	uriExternal uriType = iota
-	uriResource
-	uriImageResource
-	uriResourceSet
-	uriBlocked
-)
-
-var uriTypes = map[sanitize.TagName]map[sanitize.AttributeName]uriType{
-	"a":           {"href": uriExternal, "ping": uriExternal, "attributionsrc": uriExternal},
-	"applet":      {"code": uriResource, "codebase": uriResource, "archive": uriResource},
-	"area":        {"href": uriExternal, "ping": uriExternal, "attributionsrc": uriExternal},
-	"audio":       {"src": uriResource},
-	"base":        {"href": uriExternal},
-	"bgsound":     {"src": uriResource},
-	"blockquote":  {"cite": uriExternal},
-	"body":        {"background": uriImageResource},
-	"button":      {"formaction": uriExternal},
-	"del":         {"cite": uriExternal},
-	"embed":       {"src": uriResource, "code": uriResource, "pluginspage": uriExternal, "pluginurl": uriExternal},
-	"fencedframe": {"src": uriExternal},
-	"form":        {"action": uriExternal},
-	"frame":       {"src": uriExternal, "longdesc": uriExternal},
-	"head":        {"profile": uriExternal},
-	"html":        {"manifest": uriResource},
-	"iframe":      {"src": uriExternal, "longdesc": uriExternal, "srcdoc": uriBlocked},
-	"img":         {"src": uriImageResource, "srcset": uriResourceSet, "longdesc": uriExternal, "usemap": uriResource, "dynsrc": uriBlocked, "lowsrc": uriBlocked, "attributionsrc": uriExternal},
-	"input":       {"src": uriImageResource, "formaction": uriExternal, "usemap": uriExternal},
-	"ins":         {"cite": uriExternal},
-	"isindex":     {"action": uriExternal, "formaction": uriExternal},
-	"link":        {"href": uriExternal, "imagesrcset": uriResourceSet},
-	"meta":        {"content": uriBlocked},
-	"model":       {"src": uriResource},
-	"object":      {"data": uriResource, "codebase": uriResource, "archive": uriResource, "classid": uriResource, "usemap": uriExternal},
-	"param":       {"value": uriBlocked},
-	"portal":      {"src": uriExternal},
-	"q":           {"cite": uriExternal},
-	"script":      {"src": uriResource, "attributionsrc": uriExternal},
-	"source":      {"src": uriImageResource, "srcset": uriResourceSet},
-	"table":       {"background": uriImageResource},
-	"tbody":       {"background": uriImageResource},
-	"td":          {"background": uriImageResource},
-	"tfoot":       {"background": uriImageResource},
-	"th":          {"background": uriImageResource},
-	"thead":       {"background": uriImageResource},
-	"tr":          {"background": uriImageResource},
-	"track":       {"src": uriResource},
-	"video":       {"src": uriResource, "poster": uriImageResource},
 }
