@@ -1,51 +1,36 @@
 # Features
 
-- [] Rewrite Rules
-  - [] Rewrite src https://pkg.go.dev/github.com/microcosm-cc/bluemonday#Policy.RewriteSrc
-  - [x] https://pkg.go.dev/github.com/microcosm-cc/bluemonday#Policy.AddTargetBlankToFullyQualifiedLinks
-  - [x] Add rel="noreferrer nofollow ugc" to all links https://pkg.go.dev/github.com/microcosm-cc/bluemonday#Policy.AllowStandardURLs
-  - [x] Add empty sandbox attribute to iframes if they are allowed
-  - [x] Add crossorigin="anonymous" https://pkg.go.dev/github.com/microcosm-cc/bluemonday#Policy.RequireCrossOriginAnonymous
-- [x] The concept of a policy with allowed tags and attrs, with methods:
-  - [x] Relax ("OR" two policies)
-  - [x] Restrict ("AND" two policies)
-- [x] https://pkg.go.dev/github.com/microcosm-cc/bluemonday#Policy.AllowDataURIImages
-- [x] Allow Global
-- [] Debug probe to get reason stuff is removed?
+- [ ] Rewrite Rules
+  - [ ] Rewrite `src` (like `bluemonday.Policy.RewriteSrc`)
+  - [x] Add `target="_blank"` to fully qualified links (`policies.AddAttributeTarget`)
+  - [x] Add `rel="nofollow noreferrer ugc"` to links (`policies.AddAttributeRel`)
+  - [x] Add `sandbox` attribute to iframes if allowed (`policies.AddIFrameSandbox`)
+  - [x] Add `crossorigin="anonymous"` (`policies.AddAttributeCrossOrigin`)
+- [x] Allow data URI images (`policies.NewURIs`)
+- [x] Global attribute rules (`sanitize.AllTags`)
+- [x] Debug/inspection probe to explain why nodes/attributes are kept or removed (`sanitize.Inspector`, `sanitize.Trace`, `Policy.SanitizeInspect`)
+- [x] Tokenize CSS to allow `style` attribute allowlisting (`PolicyBuilder.Style`, `sanitize.StyleFilter`)
 
 # Prebuilt policies
 
-- [x] Allow Lists
-- [x] Allow Images
-- [x] Allow Tables
-- [x] Allow Data URI images
-- [x] ValidateURLs (with optional allowRelative)
-- [x] Allow Standard URLs https://pkg.go.dev/github.com/microcosm-cc/bluemonday#Policy.AllowStandardURLs
+- [x] Allow Lists (`policies.AllowLists`)
+- [x] Allow Images (`policies.AllowImages`)
+- [x] Allow Tables (`policies.AllowTables`)
+- [x] Allow Data URI images (`policies.NewURIs`)
+- [x] Validate URLs with optional relative blocking (`policies.URIs.BlockRelative`)
+- [x] User-generated content policy (`policies.UserGeneratedContent`)
 
-# Decisions
+# Decisions & Open Questions
 
-- Map of tags to replace with space (could provide a simple derfault with https://html.spec.whatwg.org/multipage/dom.html#flow-content). This would be an improvement on https://pkg.go.dev/github.com/microcosm-cc/bluemonday#Policy.AddSpaceWhenStrippingTag
-- [x] no: Should we allow comments?
-- What is this for https://pkg.go.dev/github.com/microcosm-cc/bluemonday#Policy.AllowElementsContent
-- [x] no: Do we want a set of special rules to support stuff like AllowMatching?
-- [] https://pkg.go.dev/github.com/microcosm-cc/bluemonday#Policy.AllowDataAttributes
-- [] Do we need to change something to prevent prototype pollution?
-- [] Tokenize CSS to allow `style` attributes allowlisting? (spec https://html.spec.whatwg.org/multipage/dom.html#the-style-attribute )
-  - [] https://pkg.go.dev/github.com/microcosm-cc/bluemonday#Policy.AllowStyles
-  - [] https://pkg.go.dev/github.com/microcosm-cc/bluemonday#Policy.AllowStyling
-- [x] I think we shouldn't have AllowUnsafe.
-- [x] Sanitize signature? `Sanitize(dst io.Writer, src io.Reader) error`?
+- [ ] Map of tags to replace with space (could provide a simple default based on HTML flow content, improving on `bluemonday.Policy.AddSpaceWhenStrippingTag`)
+- [x] No: Should we allow comments?
+- [ ] Evaluate `AllowElementsContent`-style use cases
+- [x] No: Do we want special rules like `AllowMatching`? (Users can pass any `AttributeFilter` function directly)
+- [ ] Evaluate helper for `data-*` attributes
+- [ ] Check whether additional measures are needed for prototype pollution / DOM clobbering (beyond `policies.PrefixIDs`)
+- [x] No `AllowUnsafe` helper
+- [x] `Sanitize` signature: `Sanitize(dst io.Writer, src io.Reader) error`
 
 # Checks
 
-How does this behave?
-
-Programmatically constructed trees are typically also 'well-formed', but it is possible to construct a tree that looks innocuous but, when rendered and re-parsed, results in a different tree. A simple example is that a solitary text node would become a tree containing <html>, <head> and <body> elements. Another example is that the programmatic equivalent of "a<head>b</head>c" becomes "<html><head><head/><body>abc</body></html>".
-
-# DOCUMENTATION
-
-Update README with:
-
-- Threat model
-- Expectations
-- Examples
+Verify how programmatically constructed or non-canonical trees behave on render/re-parse (covered in `fuzzers/mxss_fuzz_test.go`).

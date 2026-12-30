@@ -138,7 +138,7 @@ func nonNegativeFloat(s string) (remainder string, ok bool) {
 	return rem, ok
 }
 
-// FloatBetween matches a valid Floating point number within the given values (included).
+// FloatBetween matches a valid floating-point number within the given values (included).
 func FloatBetween(from, to float64) Step {
 	return func(s string) (remainder string, ok bool) {
 		float, rem, ok := readFloat(s)
@@ -181,7 +181,8 @@ func Words(accept ...string) Step {
 	}
 }
 
-// WordsToLower matches a set of fixed words, lowercasing all parameters and inputs.
+// WordsToLower matches a set of fixed words, performing ASCII case-insensitive
+// matching (lowercasing ASCII A-Z in both parameters and inputs).
 func WordsToLower(accept ...string) Step {
 	t := trie{toLower: true}
 	for _, w := range accept {
@@ -205,7 +206,7 @@ func Exact(accept string) Step {
 	}
 }
 
-// Any consume the rest of the input.
+// Any consumes the rest of the input.
 //
 //	/.*/
 func Any() Step { return stepAny }
@@ -223,10 +224,10 @@ func none(s string) (remainder string, ok bool) {
 	return s, s == ""
 }
 
-// RunesFunc returns a matcher that consumes a sequence of runes that match at least
-// one of the provided matcher.
+// RunesFunc returns a matcher that consumes a sequence of runes matching at
+// least one of the provided matchers.
 //
-// Returns false IFF none matched.
+// Returns false iff no runes matched.
 func RunesFunc(match ...func(r rune) bool) Step {
 	if len(match) == 1 {
 		m := match[0]
@@ -290,7 +291,7 @@ func Numbers() Step { return numbers }
 
 var numbers = RunesFunc(unicode.IsNumber)
 
-// LettersAndNumbers returns whether the sequence is at least one number.
+// LettersAndNumbers returns whether the sequence is at least one Unicode letter or number.
 //
 //	/[\p{N}\p{L}]+/
 func LettersAndNumbers() Step { return lettersAndNumbers }

@@ -3,6 +3,10 @@ package match
 import "unicode/utf8"
 
 // ASCIISet is a set of ASCII characters.
+//
+// [ASCIISet.Step] and [ASCIISet.StepBetween] match only ASCII bytes (< 128).
+// Mutating methods ([ASCIISet.Insert], [ASCIISet.Union], [ASCIISet.Negate])
+// modify the receiver in place and return it for chaining.
 type ASCIISet [256]bool
 
 // ASCIISetLetters is the set of ASCII letters.
@@ -67,7 +71,7 @@ func ASCIISetFrom(chars ...byte) *ASCIISet {
 	return &ret
 }
 
-// Insert inserts the given values in the set.
+// Insert inserts the given values into the set in place and returns a.
 func (a *ASCIISet) Insert(chars ...byte) *ASCIISet {
 	for _, char := range chars {
 		a[char] = true
@@ -78,7 +82,7 @@ func (a *ASCIISet) Insert(chars ...byte) *ASCIISet {
 // Has returns whether b is in the set.
 func (a *ASCIISet) Has(b byte) bool { return (*a)[b] }
 
-// Union inserts all the values from other in the set.
+// Union inserts all values from other into the set in place and returns a.
 func (a *ASCIISet) Union(other *ASCIISet) *ASCIISet {
 	for char, has := range other {
 		(*a)[char] = (*a)[char] || has
@@ -86,7 +90,7 @@ func (a *ASCIISet) Union(other *ASCIISet) *ASCIISet {
 	return a
 }
 
-// Negate inverts the match.
+// Negate inverts membership in the set in place and returns a.
 func (a *ASCIISet) Negate() *ASCIISet {
 	for char, has := range *a {
 		(*a)[char] = !has
@@ -94,7 +98,7 @@ func (a *ASCIISet) Negate() *ASCIISet {
 	return a
 }
 
-// Step returns a Step that matches the values in the set one or more times.
+// Step returns a [Step] that matches one or more ASCII bytes (< 128) in the set.
 func (a *ASCIISet) Step() Step {
 	return func(s string) (rem string, ok bool) {
 		i := 0
@@ -105,7 +109,8 @@ func (a *ASCIISet) Step() Step {
 	}
 }
 
-// StepBetween returns a Step that matches between from and to times (both included).
+// StepBetween returns a [Step] that matches between from and to ASCII bytes
+// (< 128) in the set (both endpoints included).
 func (a *ASCIISet) StepBetween(from, to int) Step {
 	if from < 0 || to < from {
 		return func(s string) (string, bool) {

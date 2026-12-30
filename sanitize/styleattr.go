@@ -10,7 +10,7 @@ import (
 	"golang.org/x/net/html"
 )
 
-// StyleFilter allows to filter inline HTML "style" attribute declarations via
+// StyleFilter filters inline HTML "style" attribute declarations via
 // [PolicyBuilder.Style].
 //
 // Always validate [StyleToken.Expression] in addition to [StyleToken.Property]
@@ -178,7 +178,9 @@ type StyleToken struct {
 	Important bool
 }
 
-func (s *StyleToken) String() string {
+// String formats the style declaration in canonical CSS form ("property: expression"
+// with an optional " !important" suffix).
+func (s StyleToken) String() string {
 	v := s.Property + ": " + s.Expression
 	if s.Important {
 		v += " !important"

@@ -65,27 +65,49 @@ func (a EventAction) String() string {
 type Reason uint8
 
 const (
+	// ReasonAllowed indicates an element tag matched PolicyBuilder.Allow.
 	ReasonAllowed Reason = iota
+	// ReasonInRemoveList indicates an element and its subtree matched PolicyBuilder.Remove.
 	ReasonInRemoveList
+	// ReasonForeignNamespace indicates a non-HTML namespace subtree (e.g. SVG or MathML) was removed.
 	ReasonForeignNamespace
+	// ReasonTagNotAllowed indicates an element tag was not in PolicyBuilder.Allow and was unwrapped.
 	ReasonTagNotAllowed
+	// ReasonPlaintextUnwrapped indicates a <plaintext> element was unwrapped because it is never emitted.
 	ReasonPlaintextUnwrapped
+	// ReasonMissingMustAttr indicates an allowed element was unwrapped because a PolicyBuilder.Must attribute was missing.
 	ReasonMissingMustAttr
+	// ReasonNonElementNode indicates a non-element node (such as a comment or doctype) was dropped.
 	ReasonNonElementNode
+	// ReasonLiteralChildTag indicates an allowed rawtext/literal-child element had its children stripped.
 	ReasonLiteralChildTag
+	// ReasonAllowedByTag indicates an attribute was kept by a tag-specific PolicyBuilder.Allow rule.
 	ReasonAllowedByTag
+	// ReasonAllowedByMust indicates an attribute was kept by a PolicyBuilder.Must rule.
 	ReasonAllowedByMust
+	// ReasonAllowedByAllTags indicates an attribute was kept by a PolicyBuilder.Allow[AllTags] rule.
 	ReasonAllowedByAllTags
+	// ReasonAllowedByStyle indicates a "style" attribute was kept because PolicyBuilder.Style is enabled.
 	ReasonAllowedByStyle
+	// ReasonDuplicateAttr indicates a duplicate attribute occurrence was dropped.
 	ReasonDuplicateAttr
+	// ReasonDefaultURIPolicy indicates a URI attribute was dropped because PolicyBuilder.URIs is nil.
 	ReasonDefaultURIPolicy
+	// ReasonURIRejected indicates a URI attribute was rejected by PolicyBuilder.URIs.
 	ReasonURIRejected
+	// ReasonAttrNotAllowed indicates an attribute was not permitted by Allow, Must, AllTags, or Style.
 	ReasonAttrNotAllowed
+	// ReasonAttrFilterRejected indicates an attribute failed its AttributeFilter predicate.
 	ReasonAttrFilterRejected
+	// ReasonModifiedByPolicy indicates an attribute was added, changed, or removed by PolicyBuilder.ModifyAttributes.
 	ReasonModifiedByPolicy
+	// ReasonStyleAllowed indicates a CSS declaration inside a "style" attribute was kept by PolicyBuilder.Style.
 	ReasonStyleAllowed
+	// ReasonStyleUnsafe indicates a CSS declaration was blocked by built-in unsafe CSS screening.
 	ReasonStyleUnsafe
+	// ReasonStyleFilterRejected indicates a CSS declaration was rejected by PolicyBuilder.Style.
 	ReasonStyleFilterRejected
+	// ReasonStyleMalformed indicates a malformed CSS declaration or comment was discarded.
 	ReasonStyleMalformed
 )
 
@@ -144,12 +166,23 @@ func (r Reason) String() string {
 // Event describes a single keep, drop, unwrap, remove, or modify decision made
 // during [Policy.SanitizeInspect].
 type Event struct {
+	// Action is the decision taken by the sanitizer.
 	Action EventAction
+	// Reason explains why Action was taken.
 	Reason Reason
-	Tag    TagName
-	Attr   AttributeName
-	Value  string
-	Style  StyleToken
+	// Tag is the lowercase HTML element tag name, or a node type label
+	// (such as "comment" or "doctype") when Reason is [ReasonNonElementNode].
+	Tag TagName
+	// Attr is the attribute name (or "namespace:key") for attribute, style,
+	// modifier, and missing-Must events; empty for element-only events.
+	Attr AttributeName
+	// Value is the attribute value associated with Attr, when applicable.
+	Value string
+	// Style is the parsed CSS declaration for style-declaration events
+	// (non-empty Property indicates a style declaration event).
+	Style StyleToken
+	// Detail provides optional human-readable context (such as a URI rejection
+	// explanation from [ExplainingURIs] or a modifier diff summary).
 	Detail string
 }
 
@@ -197,7 +230,9 @@ func (e Event) String() string {
 
 // TraceError records an error reported via [Inspector.OnError].
 type TraceError struct {
+	// Msg identifies the phase where the error occurred (e.g. "parse", "sanitize", "render").
 	Msg string
+	// Err is the underlying error.
 	Err error
 }
 
@@ -208,7 +243,9 @@ func (e TraceError) String() string {
 
 // Trace collects errors and decision events from [Policy.SanitizeInspect].
 type Trace struct {
+	// Errors holds all errors reported to [Inspector.OnError], in order.
 	Errors []TraceError
+	// Events holds all decision events reported to [Inspector.OnEvent], in order.
 	Events []Event
 }
 

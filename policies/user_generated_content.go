@@ -41,9 +41,21 @@ func Base() *sanitize.PolicyBuilder {
 // generated content. Call Build on the returned builder to obtain an immutable,
 // concurrency-safe [sanitize.Policy].
 //
-// It allows basic phrasing and text styling elements, lists, links, images and tables,
-// sets a default URI policy, and applies modifiers to add extra privacy and security
-// attributes to links, images, and IDs.
+// By default it:
+//   - Allows common phrasing and text styling elements, lists ([AllowLists]),
+//     links, images ([AllowImages]), tables ([AllowTables]), and basic global
+//     attributes ([AllowGlobalStandard]).
+//   - Discards dangerous or non-visual subtrees via [DefaultRemove] (scripts,
+//     styles, iframes, objects, templates, SVG/MathML, etc.).
+//   - Blocks inline "style" attributes (PolicyBuilder.Style is nil).
+//   - Validates URIs via [NewURIs] (allowing https, mailto, base64 raster image
+//     data: URIs, and relative URLs; blocking http:// and javascript:).
+//   - Requires href on <a>, src on <img>, cite on <blockquote>/<q>, and name on
+//     <map>, unwrapping those elements if the required attribute is missing or
+//     stripped.
+//   - Applies security modifiers: [AddAttributeCrossOrigin] (crossorigin="anonymous"),
+//     [AddAttributeRel] (rel="nofollow noreferrer ugc"), [AddAttributeTarget]
+//     (target="_blank" on external links), and [PrefixIDs] ("user-content-").
 func UserGeneratedContent() *sanitize.PolicyBuilder {
 	b := Base()
 	b.Allow = sanitize.Filter{

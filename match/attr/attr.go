@@ -75,29 +75,6 @@ var (
 	nameASCIIRune     = asciiTable(isNameRune)
 	spaceSepASCIIRune = asciiTable(isSpaceSeparatedTokenRune)
 
-	// Dir matches the "dir" attribute values: "rtl" or "ltr".
-	Dir = match.WordsToLower("rtl", "ltr").Matcher()
-	// Lang matches language codes.
-	Lang = match.ASCIISetLetters().Insert('-').StepBetween(2, 20).Matcher() //nolint: mnd // Carried over from bluemonday.
-	// FreeText matches text composed of [SafeRune] characters (or empty).
-	FreeText match.Matcher = func(s string) bool {
-		return matchAllRunes(s, &safeASCIIRune, SafeRune)
-	}
-	// Name matches alphanumeric characters, dashes, and underscores.
-	Name match.Matcher = func(s string) bool {
-		return len(s) > 0 && matchAllRunes(s, &nameASCIIRune, isNameRune)
-	}
-	// Coords matches coordinate strings (e.g., "1", "10,2", "2,30,4").
-	Coords = match.Combine(match.Integer(),
-		match.Opt(
-			match.Repeat(0, math.MaxInt32,
-				match.Combine(
-					match.Exact(","), match.Integer())),
-		)).Matcher()
-	// SpaceSeparatedTokens matches alphanumeric characters, dashes, underscores, and whitespace.
-	SpaceSeparatedTokens match.Matcher = func(s string) bool {
-		return len(s) > 0 && matchAllRunes(s, &spaceSepASCIIRune, isSpaceSeparatedTokenRune)
-	}
 	relToks = []string{
 		"alternate", "author", "bookmark", "canonical", "compression", "dns", "expect", "external",
 		"help", "icon", "license", "manifest", "me", "modulepreload", "next", "nofollow", "noopener", "noreferrer",
@@ -112,23 +89,6 @@ var (
 				match.ASCIISetWhiteSpace().StepBetween(1, math.MaxInt64),
 				stepRelTok,
 			)))).Matcher()
-	// Rel matches space-separated relationship tokens (e.g., "nofollow", "noopener").
-	Rel match.Matcher = func(s string) bool {
-		if s == "nofollow noreferrer ugc" {
-			return true
-		}
-		return relMatcher(s)
-	}
-	// Shapes matches the "shape" attribute values: "default", "circle", "rect", "poly".
-	Shapes = match.WordsToLower("default", "circle", "rect", "poly").Matcher()
-	// ID matches HTML "id" attribute values.
-	ID match.Matcher = func(s string) bool {
-		return len(s) > 0 && matchAllRunes(s, &idASCIIRune, isIDRune)
-	}
-	// UseMap matches "#" followed by an ID.
-	UseMap match.Matcher = func(s string) bool {
-		return len(s) > 1 && s[0] == '#' && matchAllRunes(s[1:], &idASCIIRune, isIDRune)
-	}
 
 	stepTimeYYYY      = match.ASCIISetNumbers().StepBetween(4, 4)
 	stepTimeMM        = match.Combine(match.Exact("-"), match.NonNegativeIntBetween(1, 12))
@@ -140,32 +100,90 @@ var (
 		match.Exact("Z"),
 		match.Combine(match.Words("-", "+"), match.NonNegativeIntBetween(0, 23), stepTimemmss),
 	)
-	// TimeISO8601 matches ISO 8601-like date-time strings.
-	TimeISO8601 = match.CombineEager(
-		stepTimeYYYY,
-		stepTimeMM,
-		stepTimeDD,
-		stepTimehh,
-		stepTimemmss,
-		stepTimemmss,
-		match.Opt(stepTimeSfraction),
-		stepTimeZoneDelta,
-	).Matcher()
-
-	// Open matches an optional "open" string (common for boolean attributes like "open").
-	Open = match.WordsToLower("", "open").Matcher()
-	// ListType matches list style types (e.g., "circle", "disc", "square", "a", "A", "i", "I", "1").
-	ListType = match.WordsToLower("circle", "disc", "square", "a", "A", "i", "I", "1").Matcher()
-	// ImgAlign matches image alignment values (e.g., "left", "right", "top").
-	ImgAlign = match.WordsToLower("left", "right", "top", "texttop", "middle", "absmiddle", "baseline", "bottom", "absbottom").Matcher()
-	// NumberOrPercent matches non-negative numeric values or percentages (e.g., "10", "100%").
-	NumberOrPercent = match.CombineEager(match.NonNegativeInteger(), match.Exact("%")).Matcher()
-	// CellAlign matches table cell horizontal alignment values (e.g., "center", "justify", "left", "right", "char").
-	CellAlign = match.WordsToLower("center", "justify", "left", "right", "char").Matcher()
-	// CellVerticalAlign matches table cell vertical alignment values (e.g., "baseline", "bottom", "middle", "top").
-	CellVerticalAlign = match.WordsToLower("baseline", "bottom", "middle", "top").Matcher()
-	// THScope matches table header scope values (e.g., "row", "col", "rowgroup", "colgroup").
-	THScope = match.WordsToLower("row", "col", "rowgroup", "colgroup").Matcher()
-	// NoWrap matches the "nowrap" attribute value or an empty string.
-	NoWrap = match.WordsToLower("", "nowrap").Matcher()
 )
+
+// Dir matches the "dir" attribute values: "rtl" or "ltr".
+var Dir = match.WordsToLower("rtl", "ltr").Matcher()
+
+// Lang matches language codes (2 to 20 ASCII letters or hyphens).
+var Lang = match.ASCIISetLetters().Insert('-').StepBetween(2, 20).Matcher() //nolint: mnd // Carried over from bluemonday.
+
+// FreeText matches text composed of [SafeRune] characters (or empty).
+var FreeText match.Matcher = func(s string) bool {
+	return matchAllRunes(s, &safeASCIIRune, SafeRune)
+}
+
+// Name matches non-empty alphanumeric characters, dashes, and underscores.
+var Name match.Matcher = func(s string) bool {
+	return len(s) > 0 && matchAllRunes(s, &nameASCIIRune, isNameRune)
+}
+
+// Coords matches comma-separated integer coordinate strings (e.g., "1", "10,2", "2,30,4").
+var Coords = match.Combine(match.Integer(),
+	match.Opt(
+		match.Repeat(0, math.MaxInt32,
+			match.Combine(
+				match.Exact(","), match.Integer())),
+	)).Matcher()
+
+// SpaceSeparatedTokens matches non-empty alphanumeric characters, dashes, underscores, and whitespace.
+var SpaceSeparatedTokens match.Matcher = func(s string) bool {
+	return len(s) > 0 && matchAllRunes(s, &spaceSepASCIIRune, isSpaceSeparatedTokenRune)
+}
+
+// Rel matches space-separated link relationship tokens (e.g., "nofollow", "noopener").
+var Rel match.Matcher = func(s string) bool {
+	if s == "nofollow noreferrer ugc" {
+		return true
+	}
+	return relMatcher(s)
+}
+
+// Shapes matches the "shape" attribute values: "default", "circle", "rect", "poly".
+var Shapes = match.WordsToLower("default", "circle", "rect", "poly").Matcher()
+
+// ID matches non-empty HTML "id" attribute values (composed of non-space [SafeRune] characters).
+var ID match.Matcher = func(s string) bool {
+	return len(s) > 0 && matchAllRunes(s, &idASCIIRune, isIDRune)
+}
+
+// UseMap matches "#" followed by a non-empty [ID].
+var UseMap match.Matcher = func(s string) bool {
+	return len(s) > 1 && s[0] == '#' && matchAllRunes(s[1:], &idASCIIRune, isIDRune)
+}
+
+// TimeISO8601 matches ISO 8601-like date-time strings.
+var TimeISO8601 = match.CombineEager(
+	stepTimeYYYY,
+	stepTimeMM,
+	stepTimeDD,
+	stepTimehh,
+	stepTimemmss,
+	stepTimemmss,
+	match.Opt(stepTimeSfraction),
+	stepTimeZoneDelta,
+).Matcher()
+
+// Open matches an empty string or "open" (case-insensitively), for boolean attributes like "open".
+var Open = match.WordsToLower("", "open").Matcher()
+
+// ListType matches list style types ("circle", "disc", "square", "a", "A", "i", "I", "1").
+var ListType = match.WordsToLower("circle", "disc", "square", "a", "A", "i", "I", "1").Matcher()
+
+// ImgAlign matches image alignment values (e.g., "left", "right", "top", "middle", "bottom").
+var ImgAlign = match.WordsToLower("left", "right", "top", "texttop", "middle", "absmiddle", "baseline", "bottom", "absbottom").Matcher()
+
+// NumberOrPercent matches non-negative ASCII integers or percentages (e.g., "10", "100%").
+var NumberOrPercent = match.CombineEager(match.NonNegativeInteger(), match.Exact("%")).Matcher()
+
+// CellAlign matches table cell horizontal alignment values ("center", "justify", "left", "right", "char").
+var CellAlign = match.WordsToLower("center", "justify", "left", "right", "char").Matcher()
+
+// CellVerticalAlign matches table cell vertical alignment values ("baseline", "bottom", "middle", "top").
+var CellVerticalAlign = match.WordsToLower("baseline", "bottom", "middle", "top").Matcher()
+
+// THScope matches table header scope values ("row", "col", "rowgroup", "colgroup").
+var THScope = match.WordsToLower("row", "col", "rowgroup", "colgroup").Matcher()
+
+// NoWrap matches an empty string or "nowrap" (case-insensitively).
+var NoWrap = match.WordsToLower("", "nowrap").Matcher()

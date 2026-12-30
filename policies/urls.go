@@ -13,7 +13,17 @@ import (
 	"github.com/empijei/go-html-sanitizer/sanitize"
 )
 
-// URIs is a URI policy that allows basic schemes and makes sure the URIs are valid.
+// URIs is a [sanitize.URIs] policy that validates URL and srcset/imagesrcset
+// attributes against allowed schemes and structural rules.
+//
+// In addition to [URIs.AllowSchemes], URIs enforces built-in safety checks:
+//   - "http" and "https" URLs must include a non-empty hostname and no userinfo.
+//   - "data" URIs are permitted only on image and srcset attributes.
+//   - "mailto" URIs are permitted only on external navigational attributes.
+//   - Protocol-relative URLs ("//..."), non-canonical URLs, and whitespace-padded
+//     URLs are rejected.
+//   - Dangerous attributes such as xml:base, iframe.srcdoc, meta.content, and
+//     param.value are always blocked.
 //
 // Security note: BlockRelative defaults to false. Note that crossorigin="anonymous"
 // uses Fetch credentials mode "same-origin", meaning browsers still send cookies
@@ -23,7 +33,13 @@ import (
 type URIs struct {
 	// AllowSchemes maps lowercase URI scheme names to an optional validator.
 	// A nil validator allows any structurally valid URL with that scheme.
-	AllowSchemes  map[string]func(u *url.URL) (valid bool)
+	//
+	// By default, [NewURIs] allows "https", "mailto", and base64 raster image
+	// "data" URIs; "http" is not enabled by default.
+	AllowSchemes map[string]func(u *url.URL) (valid bool)
+	// BlockRelative rejects relative URLs (such as "/path" or "#anchor") when true.
+	// Protocol-relative URLs ("//host/path") are always rejected regardless of
+	// BlockRelative.
 	BlockRelative bool
 	// TODO src rewriters
 }
@@ -33,7 +49,15 @@ var (
 	_ sanitize.ExplainingURIs = (*URIs)(nil)
 )
 
-// NewURIs returns a new URI policy.
+// NewURIs returns a new [URIs] policy configured with safe defaults:
+//   - "https" (any valid host, no userinfo)
+//   - "mailto" (on external navigational attributes such as a.href)
+//   - "data" (valid base64 image/gif, image/jpeg, image/png, and image/webp on
+//     image and srcset attributes only)
+//   - Relative URLs allowed (BlockRelative: false)
+//
+// Plain "http" URLs are blocked by default; add AllowSchemes["http"] = nil (or
+// a host validator) if you need to permit them.
 func NewURIs() *URIs {
 	return &URIs{
 		AllowSchemes: map[string]func(u *url.URL) (valid bool){

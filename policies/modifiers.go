@@ -202,7 +202,9 @@ func hasNetworkHost(raw string) bool {
 	return err == nil && u.Host != ""
 }
 
-// AddAttributeTarget adds the target=_blank attribute to tags with external URLs.
+// AddAttributeTarget sets target="_blank" on tags ("a", "area", "link") whose
+// href parses as a URL with a network host (replacing any user-supplied target).
+// Relative URLs and opaque schemes such as mailto: are left untouched.
 //
 // Call AddAttributeTarget after enabling the relevant tags ("a", "area", "link")
 // in b.Allow so that "target" is automatically allowed on those tags.
@@ -255,8 +257,11 @@ func parseRelTokens(vals []string) ([]string, map[string]struct{}) {
 	return tokens, seen
 }
 
-// AddAttributeRel adds the rel attribute to tags that support it.
-// Passing no arguments (or only whitespace) adds a safe set of defaults.
+// AddAttributeRel enforces the given rel tokens on tags ("a", "area", "base",
+// "link") that carry an href attribute. Passing no arguments (or only
+// whitespace) defaults to "nofollow", "noreferrer", and "ugc". Existing
+// user-supplied rel tokens that pass the tag's rel filter are preserved;
+// invalid tokens are stripped.
 //
 // Call AddAttributeRel after enabling and configuring "rel" filters on the
 // relevant tags ("a", "area", "base", "link") in b.Allow: AddAttributeRel

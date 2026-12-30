@@ -1,4 +1,21 @@
 // Package sanitize implements a DOM-based HTML sanitizer.
+//
+// Unlike token-based sanitizers, sanitize parses untrusted HTML fragments in a
+// <body> context using golang.org/x/net/html, applies an allowlist policy to
+// the resulting DOM tree, and renders balanced, canonical HTML.
+//
+// Configure a policy with [PolicyBuilder] and compile it with
+// [PolicyBuilder.Build] to obtain an immutable, concurrency-safe [*Policy].
+// Build policies once at startup and reuse them across goroutines.
+//
+// For ready-to-use builders such as UserGeneratedContent and Base, see the
+// github.com/empijei/go-html-sanitizer/policies package. For linear-time
+// attribute value matchers, see github.com/empijei/go-html-sanitizer/match.
+//
+// Sanitized output is only safe to embed as HTML children inside a standard
+// <body> flow container (such as <div> or <span>), not inside attributes,
+// rawtext elements (<script>, <style>, <textarea>, <title>, <noscript>), or
+// foreign-content elements (<svg>, <math>).
 package sanitize
 
 import (
@@ -35,10 +52,10 @@ type (
 	// Filter matches specific tags and attributes.
 	Filter map[TagName]Attributes
 
-	// AttributeModifier allows to modify a slice of attributes for a node.
+	// AttributeModifier modifies a slice of attributes for an element node.
 	AttributeModifier func(tag TagName, attrs *[]html.Attribute)
 
-	// Modifier allows to modify tag attributes.
+	// Modifier maps tag names (or [AllTags]) to slices of attribute modifiers.
 	Modifier map[TagName][]AttributeModifier
 )
 
@@ -53,19 +70,21 @@ var NoAttributes Attributes
 // AttributeFilter entries so omitted filters never fail open.
 func AnyValue(string) bool { return true }
 
-const (
-	// AllTags allows to specify rules that apply to all tags.
-	//
-	// In [PolicyBuilder.Allow], tag-specific attribute rules in Allow or Must take
-	// precedence over AllTags: a more specific rule on a tag can either tighten
-	// or loosen (for example, with [AnyValue]) an attribute filter configured
-	// under AllTags.
-	AllTags TagName = "*"
+// AllTags is a special [TagName] that applies rules to all allowed tags.
+//
+// In [PolicyBuilder.Allow], tag-specific attribute rules in Allow or Must take
+// precedence over AllTags: a more specific rule on a tag can either tighten
+// or loosen (for example, with [AnyValue]) an attribute filter configured
+// under AllTags.
+//
+// In [PolicyBuilder.ModifyAttributes], modifiers registered under AllTags run
+// before tag-specific modifiers. AllTags is not supported in
+// [PolicyBuilder.Must] or [PolicyBuilder.Remove].
+const AllTags TagName = "*"
 
-	// DefaultMaxDepth is the default maximum DOM tree nesting depth enforced
-	// when [PolicyBuilder.MaxDepth] is <= 0.
-	DefaultMaxDepth = 512
-)
+// DefaultMaxDepth is the default maximum DOM tree nesting depth enforced
+// when [PolicyBuilder.MaxDepth] is <= 0.
+const DefaultMaxDepth = 512
 
 var errMaxDepthExceeded = errors.New("maximum DOM nesting depth exceeded")
 
@@ -113,7 +132,8 @@ type PolicyBuilder struct {
 	//
 	// Every AttributeFilter in an Attributes map must be non-nil; use [AnyValue]
 	// to allow any attribute value. If an AttributeFilter returns false, the
-	// attribute is removed.
+	// attribute is removed. If the same attribute is specified in both Allow and
+	// Must for a tag, both filters must return true.
 	//
 	// The special value [AllTags] can be used to allow attributes on all tags.
 	// Tag-specific rules in Allow or Must take precedence over [AllTags], so a
@@ -130,16 +150,17 @@ type PolicyBuilder struct {
 	// (matching their filters). [AllTags] is not supported in Must.
 	//
 	// Attributes listed in Must for an allowed tag are also permitted during
-	// attribute filtering even if not repeated in Allow. As with Allow, a
-	// tag-specific entry in Must takes precedence over [AllTags] and can loosen
-	// a global filter (for example, with [AnyValue]).
+	// attribute filtering even if not repeated in Allow; if an attribute appears
+	// in both Allow and Must for the same tag, both filters must pass. As with
+	// Allow, a tag-specific entry in Must takes precedence over [AllTags] and can
+	// loosen a global filter (for example, with [AnyValue]).
 	Must Filter
-	// URIs is the policy applied to URIs.
+	// URIs is the policy applied to URI-bearing attributes.
 	//
-	// For an attribute that contains a URI value to be allowed, it needs to both
-	// be allowed by Allow and pass the additional URI check.
+	// For an attribute that contains a URI value to be kept, it must be allowed
+	// by Allow or Must and pass the URI check.
 	//
-	// A nil policy will block all attributes that might contain a URI.
+	// A nil policy blocks all attributes that might contain a URI.
 	URIs URIs
 	// Style optionally enables and filters inline HTML "style" attributes on
 	// allowed tags without needing to list "style" in Allow.
@@ -149,27 +170,27 @@ type PolicyBuilder struct {
 	// Must also defines an AttributeFilter for "style", it is evaluated in
 	// addition to Style.
 	Style StyleFilter
-	// ModifyAttributes allows to modify attributes for nodes.
+	// ModifyAttributes modifies element attributes before attribute filtering.
 	//
-	// Modify is executed before filters, so attributes that are added or modified
-	// need to still be valid according to the policy. Use [SetAttribute] instead
-	// of raw slice append so existing user-supplied attributes cannot shadow
-	// enforced attributes.
-	//
-	// Modifiers MUST NOT be nil.
+	// Modifiers registered under [AllTags] run before tag-specific modifiers.
+	// Because modifiers run before filtering, any added or modified attributes
+	// must still satisfy Allow, Must, and URIs. Use [SetAttribute] instead of
+	// raw slice append so existing user-supplied attributes cannot shadow
+	// enforced attributes. Nil modifier entries are ignored.
 	ModifyAttributes Modifier
-	// Remove allows to optionally specify tags that should be completely removed,
-	// including all their children.
+	// Remove specifies tags whose entire subtrees (the tag and all its children)
+	// should be discarded and replaced with the mapped (possibly empty) text
+	// string.
 	//
-	// This overrides Allow.
-	//
-	// The tags are replaced with the specified (possibly empty) string.
+	// Remove takes precedence over Allow, Must, and ModifyAttributes. [AllTags]
+	// is not supported in Remove.
 	Remove map[TagName]string
 	// MaxDepth limits the maximum DOM nesting depth accepted during sanitization
 	// to prevent stack exhaustion during recursive HTML rendering.
 	//
 	// A value <= 0 defaults to [DefaultMaxDepth]. Inputs exceeding MaxDepth fail
-	// closed, reporting an error to errSink and producing empty output.
+	// closed, reporting an error to [Inspector.OnError] (when using
+	// [Policy.SanitizeInspect]) and producing empty output.
 	MaxDepth int
 }
 
@@ -406,9 +427,14 @@ func SetAttribute(attrs *[]html.Attribute, key AttributeName, val string) {
 
 var nopErrSink = func(string, error) {}
 
-// Sanitize applies the policy to the given HTML reader.
+// Sanitize applies the policy to HTML read from src and writes the sanitized
+// HTML to dst.
 //
-// Errors are only returned if I/O fails. Sanitization never generates errors.
+// An error is returned only when dst is nil or an underlying I/O error occurs
+// while reading src or writing dst. Sanitization, parsing, depth-limit, and
+// recovered-panic failures fail closed by writing nothing and returning nil;
+// use [Policy.SanitizeInspect] to observe those errors. If p or src is nil,
+// nothing is written and nil is returned.
 func (p *Policy) Sanitize(dst io.Writer, src io.Reader) error {
 	return p.SanitizeInspect(dst, src, nil)
 }
@@ -502,7 +528,10 @@ func (p *Policy) sanitizeToBuffer(buf *bytes.Buffer, src io.Reader, errSink func
 	return true, nil
 }
 
-// SanitizeBytes is like sanitize, but works on byte slices.
+// SanitizeBytes is like [Policy.Sanitize], but works on byte slices.
+//
+// It returns nil if p is nil, in is empty, the sanitized output is empty, or
+// sanitization fails closed.
 func (p *Policy) SanitizeBytes(in []byte) []byte {
 	if p == nil || len(in) == 0 {
 		return nil
@@ -518,7 +547,10 @@ func (p *Policy) SanitizeBytes(in []byte) []byte {
 	return bytes.Clone(buf.Bytes())
 }
 
-// SanitizeString is like sanitize, but works on strings.
+// SanitizeString is like [Policy.Sanitize], but works on strings.
+//
+// It returns the empty string if p is nil, in is empty, or sanitization fails
+// closed.
 func (p *Policy) SanitizeString(in string) string {
 	if p == nil || in == "" {
 		return ""
