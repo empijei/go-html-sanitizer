@@ -14,7 +14,8 @@ class MultiSanitizer extends LitElement {
       --border-color: #ddd;
       --border-preview: #eee;
 
-      display: block;
+      display: flex;
+      flex-direction: column;
       height: 100vh;
       font-family: system-ui, sans-serif;
       background: var(--bg-input);
@@ -33,14 +34,51 @@ class MultiSanitizer extends LitElement {
       }
     }
 
+    .top-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 6px 12px;
+      background: var(--bg-label);
+      color: var(--text-label);
+      border-bottom: 1px solid var(--border-color);
+      font-size: 13px;
+      flex-shrink: 0;
+    }
+
+    .top-bar-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: bold;
+    }
+
+    .top-bar-icon {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+    }
+
+    .doc-link {
+      color: #5ce1ff;
+      text-decoration: none;
+      font-size: 12px;
+    }
+
+    .doc-link:hover {
+      text-decoration: underline;
+    }
+
     .main-grid {
+      flex: 1;
+      min-height: 0;
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
       grid-template-rows: minmax(0, 1fr);
       gap: 10px;
       padding: 10px;
       box-sizing: border-box;
-      height: 100%;
     }
 
     .input-col {
@@ -361,6 +399,20 @@ class MultiSanitizer extends LitElement {
       ? this.trace
       : this.trace.filter((e) => e.Action !== 'kept');
     return html`
+      <header class="top-bar">
+        <span class="top-bar-title">
+          <img class="top-bar-icon" src="./favicon.svg" alt="" />
+          Go HTML Sanitizer Playground
+        </span>
+        <a
+          class="doc-link"
+          href="https://pkg.go.dev/github.com/empijei/go-html-sanitizer"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          pkg.go.dev documentation &#x2197;
+        </a>
+      </header>
       <div class="main-grid">
         <div class="split-col">
           <div class="panel">
