@@ -357,22 +357,68 @@ func TestUGCHighRegressions(t *testing.T) {
 		<-done
 	})
 
+	t.Run("AddAttributeRel does not widen link/a rel and works regardless of call order", func(t *testing.T) {
+		// Enabling <link href> without an explicit "rel" rule and calling AddAttributeRel
+		// must NOT allow attacker-controlled rel="stylesheet" or rel="preload".
+		bLink := policies.Base()
+		bLink.Allow["link"] = sanitize.Attributes{"href": sanitize.AnyValue}
+		policies.AddAttributeRel(bLink)
+		pLink := mustBuild(t, bLink)
+		tst.Is(`<link href="https://evil.example/a.css" rel="nofollow noreferrer ugc"/>`,
+			pLink.SanitizeString(`<link href="https://evil.example/a.css" rel="stylesheet preload">`), t)
+
+		// Calling AddAttributeRel and AddAttributeTarget BEFORE enabling tags in b.Allow
+		// must still allow and enforce rel and target without implicitly enabling tags.
+		bOrder := policies.Base()
+		policies.AddAttributeRel(bOrder)
+		policies.AddAttributeTarget(bOrder)
+		pBefore := mustBuild(t, bOrder)
+		tst.Is(`x`, pBefore.SanitizeString(`<a href="https://example.com">x</a>`), t)
+
+		bOrder.Allow["a"] = sanitize.Attributes{"href": sanitize.AnyValue}
+		pAfter := mustBuild(t, bOrder)
+		tst.Is(`<a href="https://example.com" rel="nofollow noreferrer ugc" target="_blank">x</a>`,
+			pAfter.SanitizeString(`<a href="https://example.com" rel="stylesheet external">x</a>`), t)
+		tst.Is(`<a href="/local" rel="nofollow noreferrer ugc">x</a>`,
+			pAfter.SanitizeString(`<a href="/local" target="_top">x</a>`), t)
+
+		// Tightening b.Allow["a"]["rel"] after AddAttributeRel must not silently strip
+		// required rel tokens on valid links, and must fail closed on rejected tokens.
+		bTight := policies.UserGeneratedContent()
+		bTight.Allow["a"]["rel"] = func(v string) bool { return v == "external" }
+		pTight := mustBuild(t, bTight)
+		tst.Is(`<a href="https://example.com" rel="nofollow noreferrer ugc" target="_blank">ok</a>`,
+			pTight.SanitizeString(`<a href="https://example.com">ok</a>`), t)
+		tst.Is(`<a href="https://example.com" rel="external nofollow noreferrer ugc" target="_blank">ok</a>`,
+			pTight.SanitizeString(`<a href="https://example.com" rel="external">ok</a>`), t)
+		// "author" was accepted by UGC's initial snapshot but rejected by tightened Allow;
+		// Must fails closed instead of emitting an unprotected <a> without rel.
+		tst.Is(`blocked`,
+			pTight.SanitizeString(`<a href="https://example.com" rel="author">blocked</a>`), t)
+	})
+
 	t.Run("PrefixIDs covers all DOM-clobbering name tags and underscore prefixes", func(t *testing.T) {
 		b := &sanitize.PolicyBuilder{
 			Allow: sanitize.Filter{
-				"a":      {"name": sanitize.AnyValue},
-				"img":    {"src": sanitize.AnyValue, "name": sanitize.AnyValue},
-				"form":   {"name": sanitize.AnyValue},
-				"iframe": {"src": sanitize.AnyValue, "name": sanitize.AnyValue},
-				"object": {"name": sanitize.AnyValue},
-				"embed":  {"name": sanitize.AnyValue},
+				"a":        {"name": sanitize.AnyValue},
+				"img":      {"src": sanitize.AnyValue, "name": sanitize.AnyValue},
+				"form":     {"name": sanitize.AnyValue},
+				"iframe":   {"src": sanitize.AnyValue, "name": sanitize.AnyValue},
+				"object":   {"name": sanitize.AnyValue},
+				"embed":    {"name": sanitize.AnyValue},
+				"input":    {"name": sanitize.AnyValue},
+				"button":   {"name": sanitize.AnyValue},
+				"select":   {"name": sanitize.AnyValue},
+				"textarea": {"name": sanitize.AnyValue},
+				"fieldset": {"name": sanitize.AnyValue},
+				"output":   {"name": sanitize.AnyValue},
 			},
 			URIs: policies.NewURIs(),
 		}
 		policies.PrefixIDs(b, "uc_")
 		p := mustBuild(t, b)
-		got := p.SanitizeString(`<a name="loc">a</a><img src="https://example.com/a.png" name="cookie"><form name="f"></form><iframe src="https://example.com" name="fr"></iframe><object name="o"></object><embed name="e">`)
-		tst.Is(`<a name="uc_loc">a</a><img src="https://example.com/a.png" name="uc_cookie"/><form name="uc_f"></form><iframe src="https://example.com" name="uc_fr"></iframe><object name="uc_o"></object><embed name="uc_e"/>`, got, t)
+		got := p.SanitizeString(`<a name="loc">a</a><img src="https://example.com/a.png" name="cookie"><form name="f"><input name="action"><button name="submit">b</button><select name="elements"></select><textarea name="t"></textarea><fieldset name="fs"></fieldset><output name="o"></output></form><iframe src="https://example.com" name="fr"></iframe><object name="o"></object><embed name="e">`)
+		tst.Is(`<a name="uc_loc">a</a><img src="https://example.com/a.png" name="uc_cookie"/><form name="uc_f"><input name="uc_action"/><button name="uc_submit">b</button><select name="uc_elements"></select><textarea name="uc_t"></textarea><fieldset name="uc_fs"></fieldset><output name="uc_o"></output></form><iframe src="https://example.com" name="uc_fr"></iframe><object name="uc_o"></object><embed name="uc_e"/>`, got, t)
 
 		// Underscore prefix must remain compatible with UserGeneratedContent map.name and td.headers.
 		ub := policies.UserGeneratedContent()

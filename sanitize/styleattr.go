@@ -163,7 +163,7 @@ The tokenizer enforces strict security invariants:
     expressions so comments cannot glue tokens together); unclosed comments abort.
   - Property names must be valid ASCII CSS identifiers ([a-zA-Z_-][a-zA-Z0-9_-]*).
   - Backslash escapes (\), NUL bytes, control characters, braces ({}), @-rules,
-    and unbalanced quotes/parentheses are rejected.
+    and unbalanced quotes/parentheses/brackets are rejected.
   - !important is matched case-insensitively and tolerates interleaved whitespace/comments.
   - Malformed declarations are discarded up to the next top-level semicolon.
 */
@@ -314,10 +314,10 @@ func (c *cssCursor) readIdent() string {
 // to the start of the next declaration. Exhausts the cursor if the input ends
 // or contains an unclosed comment/string/block.
 func (c *cssCursor) skipMalformedDecl(isAtRule bool) {
-	c.skipMalformedDeclFrom(isAtRule, 0, 0)
+	c.skipMalformedDeclFrom(isAtRule, 0, 0, 0)
 }
 
-func (c *cssCursor) skipMalformedDeclFrom(isAtRule bool, inQuote byte, parenDepth int) {
+func (c *cssCursor) skipMalformedDeclFrom(isAtRule bool, inQuote byte, parenDepth, bracketDepth int) {
 	var braceDepth int
 	for !c.eof() {
 		if inQuote != 0 {
@@ -345,7 +345,7 @@ func (c *cssCursor) skipMalformedDeclFrom(isAtRule bool, inQuote byte, parenDept
 		case '}':
 			if braceDepth > 0 {
 				braceDepth--
-				if isAtRule && braceDepth == 0 && parenDepth == 0 {
+				if isAtRule && braceDepth == 0 && parenDepth == 0 && bracketDepth == 0 {
 					return
 				}
 			}
@@ -355,8 +355,14 @@ func (c *cssCursor) skipMalformedDeclFrom(isAtRule bool, inQuote byte, parenDept
 			if parenDepth > 0 {
 				parenDepth--
 			}
+		case '[':
+			bracketDepth++
+		case ']':
+			if bracketDepth > 0 {
+				bracketDepth--
+			}
 		case ';':
-			if braceDepth == 0 && parenDepth == 0 {
+			if braceDepth == 0 && parenDepth == 0 && bracketDepth == 0 {
 				return
 			}
 		}
@@ -387,9 +393,10 @@ func (c *cssCursor) parsePrio() bool {
 // parseExpr parses the expression (and optional !important) after ':'.
 func (c *cssCursor) parseExpr() (expr string, important bool, valid bool) {
 	var (
-		sb         strings.Builder
-		inQuote    byte
-		parenDepth int
+		sb           strings.Builder
+		inQuote      byte
+		parenDepth   int
+		bracketDepth int
 	)
 	for !c.eof() {
 		if inQuote != 0 {
@@ -404,18 +411,18 @@ func (c *cssCursor) parseExpr() (expr string, important bool, valid bool) {
 			}
 			if r == '\n' || r == '\r' || r == '\f' {
 				// Unescaped newline terminates a CSS string token.
-				c.skipMalformedDeclFrom(false, 0, parenDepth)
+				c.skipMalformedDeclFrom(false, 0, parenDepth, bracketDepth)
 				return "", false, false
 			}
 			if r == '\\' {
 				if !c.eof() {
 					c.nextByte()
 				}
-				c.skipMalformedDeclFrom(false, inQuote, parenDepth)
+				c.skipMalformedDeclFrom(false, inQuote, parenDepth, bracketDepth)
 				return "", false, false
 			}
 			if r == '\x00' || r < 0x20 || r == 0x7f || r == ';' || r == '!' {
-				c.skipMalformedDeclFrom(false, inQuote, parenDepth)
+				c.skipMalformedDeclFrom(false, inQuote, parenDepth, bracketDepth)
 				return "", false, false
 			}
 			sb.WriteRune(r)
@@ -435,7 +442,7 @@ func (c *cssCursor) parseExpr() (expr string, important bool, valid bool) {
 		// Peek first so '{' remains visible to skipMalformedDecl.
 		r, _ := c.peekRune()
 		if r == '\\' || r == '\x00' || r == '{' || r == '}' || r == '@' {
-			c.skipMalformedDeclFrom(false, 0, parenDepth)
+			c.skipMalformedDeclFrom(false, 0, parenDepth, bracketDepth)
 			return "", false, false
 		}
 		r, _ = c.nextRune()
@@ -448,24 +455,34 @@ func (c *cssCursor) parseExpr() (expr string, important bool, valid bool) {
 			sb.WriteRune(r)
 		case r == ')':
 			if parenDepth == 0 {
-				c.skipMalformedDeclFrom(false, 0, 0)
+				c.skipMalformedDeclFrom(false, 0, 0, bracketDepth)
 				return "", false, false
 			}
 			parenDepth--
 			sb.WriteRune(r)
+		case r == '[':
+			bracketDepth++
+			sb.WriteRune(r)
+		case r == ']':
+			if bracketDepth == 0 {
+				c.skipMalformedDeclFrom(false, 0, parenDepth, 0)
+				return "", false, false
+			}
+			bracketDepth--
+			sb.WriteRune(r)
 		case (r < 0x20 && r != '\t' && r != '\n' && r != '\r' && r != '\f') || r == 0x7f:
-			c.skipMalformedDeclFrom(false, 0, parenDepth)
+			c.skipMalformedDeclFrom(false, 0, parenDepth, bracketDepth)
 			return "", false, false
 		case r == ';':
-			if parenDepth != 0 {
-				c.skipMalformedDeclFrom(false, 0, parenDepth)
+			if parenDepth != 0 || bracketDepth != 0 {
+				c.skipMalformedDeclFrom(false, 0, parenDepth, bracketDepth)
 				return "", false, false
 			}
 			expr = strings.TrimSpace(sb.String())
 			return expr, false, expr != ""
 		case r == '!':
-			if parenDepth != 0 {
-				c.skipMalformedDeclFrom(false, 0, parenDepth)
+			if parenDepth != 0 || bracketDepth != 0 {
+				c.skipMalformedDeclFrom(false, 0, parenDepth, bracketDepth)
 				return "", false, false
 			}
 			if !c.parsePrio() {
@@ -477,7 +494,7 @@ func (c *cssCursor) parseExpr() (expr string, important bool, valid bool) {
 			sb.WriteRune(r)
 		}
 	}
-	if inQuote != 0 || parenDepth != 0 {
+	if inQuote != 0 || parenDepth != 0 || bracketDepth != 0 {
 		return "", false, false
 	}
 	expr = strings.TrimSpace(sb.String())

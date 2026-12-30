@@ -110,6 +110,13 @@ type ExplainingURIs interface {
 	ExplainURI(tag TagName, attr AttributeName, val string) (applies bool, ok bool, reason string)
 }
 
+// ValidatingURIs is an optional interface that a [URIs] implementation may
+// implement to validate its configuration during [PolicyBuilder.Build].
+type ValidatingURIs interface {
+	URIs
+	ValidateURIs() error
+}
+
 func cloneURIs(u URIs) URIs {
 	if u == nil {
 		return nil
@@ -192,6 +199,21 @@ type PolicyBuilder struct {
 	// closed, reporting an error to [Inspector.OnError] (when using
 	// [Policy.SanitizeInspect]) and producing empty output.
 	MaxDepth int
+
+	buildHooks []func(*PolicyBuilder) error
+}
+
+// OnBuild registers a hook that runs on an isolated copy of the builder at the
+// start of [PolicyBuilder.Build], before validation and compilation.
+//
+// Hooks are copied by [PolicyBuilder.Clone] and allow reusable policy helpers
+// (such as attribute modifiers) to reconcile Allow/Must rules regardless of
+// configuration order without mutating the caller's builder during Build.
+func (b *PolicyBuilder) OnBuild(hook func(*PolicyBuilder) error) {
+	if b == nil || hook == nil {
+		return
+	}
+	b.buildHooks = append(b.buildHooks, hook)
 }
 
 // Clone returns a deep copy of the builder's maps, modifier slices, and
@@ -202,10 +224,11 @@ func (b *PolicyBuilder) Clone() *PolicyBuilder {
 		return nil
 	}
 	cp := &PolicyBuilder{
-		URIs:     cloneURIs(b.URIs),
-		Style:    b.Style,
-		Remove:   maps.Clone(b.Remove),
-		MaxDepth: b.MaxDepth,
+		URIs:       cloneURIs(b.URIs),
+		Style:      b.Style,
+		Remove:     maps.Clone(b.Remove),
+		MaxDepth:   b.MaxDepth,
+		buildHooks: slices.Clone(b.buildHooks),
 	}
 	if b.Allow != nil {
 		cp.Allow = make(Filter, len(b.Allow))
@@ -240,23 +263,54 @@ func (b *PolicyBuilder) Build() (*Policy, error) {
 	if b == nil {
 		return nil, errors.New("nil policy builder")
 	}
-	allow, err := cloneAndCheckFilter("Allow", b.Allow)
+	src := b
+	if len(b.buildHooks) > 0 {
+		wb := b.Clone()
+		wb.buildHooks = nil
+		for _, hook := range b.buildHooks {
+			if err := hook(wb); err != nil {
+				return nil, err
+			}
+		}
+		src = wb
+	}
+	allow, err := cloneAndCheckFilter("Allow", src.Allow)
 	if err != nil {
 		return nil, err
 	}
-	must, err := cloneAndCheckFilter("Must", b.Must)
+	must, err := cloneAndCheckFilter("Must", src.Must)
 	if err != nil {
 		return nil, err
 	}
 	var modifs Modifier
-	if b.ModifyAttributes != nil {
-		modifs = make(Modifier, len(b.ModifyAttributes))
-		for k, v := range b.ModifyAttributes {
+	if src.ModifyAttributes != nil {
+		modifs = make(Modifier, len(src.ModifyAttributes))
+		for k, v := range src.ModifyAttributes {
+			if k != AllTags && strings.ToLower(k) != k {
+				return nil, fmt.Errorf("ModifyAttributes: tag %q must be lowercase", k)
+			}
 			modifs[k] = slices.Clone(v)
 		}
 	}
-	remove := maps.Clone(b.Remove)
-	clonedURIs := cloneURIs(b.URIs)
+	var remove map[TagName]string
+	if src.Remove != nil {
+		remove = make(map[TagName]string, len(src.Remove))
+		for tag, replace := range src.Remove {
+			if tag == AllTags {
+				return nil, fmt.Errorf("Remove: AllTags (%q) is not supported in Remove", AllTags)
+			}
+			if strings.ToLower(tag) != tag {
+				return nil, fmt.Errorf("Remove: tag %q must be lowercase", tag)
+			}
+			remove[tag] = replace
+		}
+	}
+	clonedURIs := cloneURIs(src.URIs)
+	if vu, ok := clonedURIs.(ValidatingURIs); ok {
+		if err := vu.ValidateURIs(); err != nil {
+			return nil, fmt.Errorf("URIs: %w", err)
+		}
+	}
 	fastURIs, _ := clonedURIs.(fastURIValidator)
 
 	rules := compileTagRules(allow, must, modifs, remove)
@@ -267,8 +321,8 @@ func (b *PolicyBuilder) Build() (*Policy, error) {
 		globModif: modifs[AllTags],
 		uris:      clonedURIs,
 		fastURIs:  fastURIs,
-		style:     b.Style,
-		maxDepth:  b.MaxDepth,
+		style:     src.Style,
+		maxDepth:  src.MaxDepth,
 	}, nil
 }
 
@@ -333,12 +387,21 @@ func cloneAndCheckFilter(field string, f Filter) (Filter, error) {
 	}
 	out := make(Filter, len(f))
 	for tag, attrs := range f {
+		if field == "Must" && tag == AllTags {
+			return nil, fmt.Errorf("Must: AllTags (%q) is not supported in Must", AllTags)
+		}
+		if tag != AllTags && strings.ToLower(tag) != tag {
+			return nil, fmt.Errorf("%s: tag %q must be lowercase", field, tag)
+		}
 		if attrs == nil {
 			out[tag] = nil
 			continue
 		}
 		cloned := make(Attributes, len(attrs))
 		for attrName, flt := range attrs {
+			if strings.ToLower(attrName) != attrName {
+				return nil, fmt.Errorf("%s: attribute %q on tag %q must be lowercase", field, attrName, tag)
+			}
 			if flt == nil {
 				return nil, fmt.Errorf("%s: nil AttributeFilter for %q.%q (use sanitize.AnyValue to allow any value)", field, tag, attrName)
 			}

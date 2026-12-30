@@ -91,6 +91,36 @@ monospace`},
 		got = slices.Collect(tokenizeStyleAttr(`font-family: "a; color: red"; font-size: 12px`))
 		tst.Is(want, got, t)
 	})
+
+	t.Run("square bracket blocks are balanced and cannot smuggle across declarations", func(t *testing.T) {
+		got := slices.Collect(tokenizeStyleAttr(`grid-template-columns: [main-start] 1fr [main-end]; color: red`))
+		want := []StyleToken{
+			{Property: "grid-template-columns", Expression: "[main-start] 1fr [main-end]"},
+			{Property: "color", Expression: "red"},
+		}
+		tst.Is(want, got, t)
+
+		// Unclosed '[' spanning a semicolon must not split into two declarations.
+		got = slices.Collect(tokenizeStyleAttr(`grid-template-columns: [a; color: red`))
+		tst.Is([]StyleToken(nil), got, t)
+
+		// Semicolon or '!' inside '[...]' must discard the whole bracketed declaration and recover cleanly.
+		got = slices.Collect(tokenizeStyleAttr(`grid-template-columns: [a; color: red]; font-size: 12px`))
+		wantRecovered := []StyleToken{
+			{Property: "font-size", Expression: "12px"},
+		}
+		tst.Is(wantRecovered, got, t)
+
+		got = slices.Collect(tokenizeStyleAttr(`grid-template-columns: [a!important]; font-size: 12px`))
+		tst.Is(wantRecovered, got, t)
+
+		// Unmatched closing ']' or unclosed '[' at EOF must be rejected.
+		got = slices.Collect(tokenizeStyleAttr(`grid-template-columns: a]; font-size: 12px`))
+		tst.Is(wantRecovered, got, t)
+
+		got = slices.Collect(tokenizeStyleAttr(`grid-template-columns: [a`))
+		tst.Is([]StyleToken(nil), got, t)
+	})
 }
 
 func FuzzTokenizeStyleAttr(f *testing.F) {

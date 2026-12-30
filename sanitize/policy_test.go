@@ -297,6 +297,33 @@ func TestPolicy_Sanitize(t *testing.T) {
 		tst.Be(err != nil, t)
 	})
 
+	t.Run("Build rejects non-lowercase keys, unsupported AllTags, and invalid URI schemes", func(t *testing.T) {
+		badBuilders := []*sanitize.PolicyBuilder{
+			{Allow: sanitize.Filter{"A": sanitize.NoAttributes}},
+			{Allow: sanitize.Filter{"a": {"HREF": sanitize.AnyValue}}},
+			{Allow: sanitize.Filter{"a": sanitize.NoAttributes}, Must: sanitize.Filter{"A": {"href": sanitize.AnyValue}}},
+			{Allow: sanitize.Filter{"a": sanitize.NoAttributes}, Must: sanitize.Filter{"a": {"HREF": sanitize.AnyValue}}},
+			{Allow: sanitize.Filter{"a": sanitize.NoAttributes}, Must: sanitize.Filter{sanitize.AllTags: {"id": sanitize.AnyValue}}},
+			{Remove: map[sanitize.TagName]string{"SCRIPT": ""}},
+			{Remove: map[sanitize.TagName]string{sanitize.AllTags: ""}},
+			{ModifyAttributes: sanitize.Modifier{"IFRAME": {func(string, *[]html.Attribute) {}}}},
+		}
+		for _, b := range badBuilders {
+			_, err := b.Build()
+			tst.Be(err != nil, t)
+		}
+
+		uUpper := policies.NewURIs()
+		uUpper.AllowSchemes["HTTPS"] = nil
+		_, err := (&sanitize.PolicyBuilder{URIs: uUpper}).Build()
+		tst.Be(err != nil, t)
+
+		uEmpty := policies.NewURIs()
+		uEmpty.AllowSchemes[""] = nil
+		_, err = (&sanitize.PolicyBuilder{URIs: uEmpty}).Build()
+		tst.Be(err != nil, t)
+	})
+
 	t.Run("PolicyBuilder.Clone and Build isolate mutable maps, slices, and URIs", func(t *testing.T) {
 		var nilB *sanitize.PolicyBuilder
 		tst.Be(nilB.Clone() == nil, t)
@@ -512,16 +539,19 @@ func TestPolicy_ErrorAndPanicHandling(t *testing.T) {
 				"meta":   {"content": sanitize.AnyValue},
 				"portal": {"src": sanitize.AnyValue},
 				"img":    {"dynsrc": sanitize.AnyValue, "lowsrc": sanitize.AnyValue},
-				"embed":  {"code": sanitize.AnyValue, "pluginspage": sanitize.AnyValue},
-				"param":  {"value": sanitize.AnyValue},
-				"div":    {"xml:base": sanitize.AnyValue},
+				"embed":       {"code": sanitize.AnyValue, "pluginspage": sanitize.AnyValue},
+				"param":       {"value": sanitize.AnyValue},
+				"div":         {"xml:base": sanitize.AnyValue},
+				"a":           {"attributionsrc": sanitize.AnyValue},
+				"fencedframe": {"src": sanitize.AnyValue},
+				"model":       {"src": sanitize.AnyValue},
 			},
 		})
 		err := p.Sanitize(nil, strings.NewReader(`<div>hi</div>`))
 		tst.Be(err != nil, t)
 
-		got := p.SanitizeString(`<iframe src="https://example.com" srcdoc="<b>x</b>"></iframe><meta content="0;url=javascript:alert(1)"><portal src="https://example.com"></portal><img dynsrc="javascript:alert(1)" lowsrc="https://example.com/a.png"><embed code="x" pluginspage="https://example.com"><param value="https://example.com"><div xml:base="https://evil.com">ok</div>`)
-		tst.Is(`<iframe></iframe><meta/><portal></portal><img/><embed/><param/><div>ok</div>`, got, t)
+		got := p.SanitizeString(`<iframe src="https://example.com" srcdoc="<b>x</b>"></iframe><meta content="0;url=javascript:alert(1)"><portal src="https://example.com"></portal><img dynsrc="javascript:alert(1)" lowsrc="https://example.com/a.png"><embed code="x" pluginspage="https://example.com"><param value="https://example.com"><div xml:base="https://evil.com">ok</div><a attributionsrc="https://tracker.example">a</a><fencedframe src="https://example.com"></fencedframe><model src="https://example.com/m.usdz"></model>`)
+		tst.Is(`<iframe></iframe><meta/><portal></portal><img/><embed/><param/><div>ok</div><a>a</a><fencedframe></fencedframe><model></model>`, got, t)
 	})
 
 	t.Run("custom URIs returning nil validator fails closed on attribute without panic", func(t *testing.T) {

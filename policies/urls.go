@@ -2,6 +2,7 @@ package policies
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -47,6 +48,7 @@ type URIs struct {
 var (
 	_ sanitize.CloneableURIs  = (*URIs)(nil)
 	_ sanitize.ExplainingURIs = (*URIs)(nil)
+	_ sanitize.ValidatingURIs = (*URIs)(nil)
 )
 
 // NewURIs returns a new [URIs] policy configured with safe defaults:
@@ -87,6 +89,24 @@ func (u *URIs) CloneURIs() sanitize.URIs {
 	return u.Clone()
 }
 
+// ValidateURIs implements [sanitize.ValidatingURIs], rejecting empty or
+// non-lowercase scheme keys in AllowSchemes so misconfigured scheme validators
+// never silently fail open.
+func (u *URIs) ValidateURIs() error {
+	if u == nil {
+		return nil
+	}
+	for scheme := range u.AllowSchemes {
+		if scheme == "" {
+			return errors.New("AllowSchemes contains empty scheme")
+		}
+		if strings.ToLower(scheme) != scheme {
+			return fmt.Errorf("AllowSchemes: scheme %q must be lowercase", scheme)
+		}
+	}
+	return nil
+}
+
 // ValidateURI validates a single attribute value directly without allocating a
 // closure, used as a fast path by [sanitize.Policy].
 func (u *URIs) ValidateURI(tag sanitize.TagName, attr sanitize.AttributeName, raw string) (applies bool, ok bool) {
@@ -120,7 +140,7 @@ func (u *URIs) ValidateURI(tag sanitize.TagName, attr sanitize.AttributeName, ra
 func isURIAttributeName(attr sanitize.AttributeName) bool {
 	switch attr {
 	case "href", "src", "srcset", "cite", "action", "formaction", "poster",
-		"data", "background", "ping", "usemap", "longdesc", "imagesrcset",
+		"data", "background", "ping", "attributionsrc", "usemap", "longdesc", "imagesrcset",
 		"srcdoc", "content", "value", "code", "codebase", "archive", "classid",
 		"manifest", "profile", "dynsrc", "lowsrc", "pluginspage", "pluginurl",
 		"xlink:href", "xml:base":
@@ -256,7 +276,7 @@ func (u *URIs) explainForType(rawurl string, kind uriType) (bool, string) {
 }
 
 func explainDataURI(u *url.URL) string {
-	if u.RawQuery != "" || u.Fragment != "" {
+	if u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
 		return "query and fragment components are not allowed in data: URIs"
 	}
 	meta, payload, ok := strings.Cut(u.Opaque, ",")
@@ -725,9 +745,10 @@ func containsWhiteSpace(s string) bool {
 }
 
 func filterDataURIs(u *url.URL) (valid bool) {
-	// Reject query/fragment components: url.Parse splits "?" into RawQuery,
-	// whereas browsers treat "?" as part of the data: payload.
-	if u.RawQuery != "" || u.Fragment != "" {
+	// Reject query/fragment components: url.Parse splits "?" into RawQuery
+	// (or sets ForceQuery for a trailing bare "?"), whereas browsers treat "?"
+	// as part of the data: payload.
+	if u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
 		return false
 	}
 	meta, payload, ok := strings.Cut(u.Opaque, ",")
@@ -769,41 +790,43 @@ const (
 )
 
 var uriTypes = map[sanitize.TagName]map[sanitize.AttributeName]uriType{
-	"a":          {"href": uriExternal, "ping": uriExternal},
-	"applet":     {"code": uriResource, "codebase": uriResource, "archive": uriResource},
-	"area":       {"href": uriExternal, "ping": uriExternal},
-	"audio":      {"src": uriResource},
-	"base":       {"href": uriExternal},
-	"bgsound":    {"src": uriResource},
-	"blockquote": {"cite": uriExternal},
-	"body":       {"background": uriImageResource},
-	"button":     {"formaction": uriExternal},
-	"del":        {"cite": uriExternal},
-	"embed":      {"src": uriResource, "code": uriResource, "pluginspage": uriExternal, "pluginurl": uriExternal},
-	"form":       {"action": uriExternal},
-	"frame":      {"src": uriExternal, "longdesc": uriExternal},
-	"head":       {"profile": uriExternal},
-	"html":       {"manifest": uriResource},
-	"iframe":     {"src": uriExternal, "longdesc": uriExternal, "srcdoc": uriBlocked},
-	"img":        {"src": uriImageResource, "srcset": uriResourceSet, "longdesc": uriExternal, "usemap": uriResource, "dynsrc": uriBlocked, "lowsrc": uriBlocked},
-	"input":      {"src": uriImageResource, "formaction": uriExternal, "usemap": uriExternal},
-	"ins":        {"cite": uriExternal},
-	"isindex":    {"action": uriExternal, "formaction": uriExternal},
-	"link":       {"href": uriExternal, "imagesrcset": uriResourceSet},
-	"meta":       {"content": uriBlocked},
-	"object":     {"data": uriResource, "codebase": uriResource, "archive": uriResource, "classid": uriResource, "usemap": uriExternal},
-	"param":      {"value": uriBlocked},
-	"portal":     {"src": uriExternal},
-	"q":          {"cite": uriExternal},
-	"script":     {"src": uriResource},
-	"source":     {"src": uriImageResource, "srcset": uriResourceSet},
-	"table":      {"background": uriImageResource},
-	"tbody":      {"background": uriImageResource},
-	"td":         {"background": uriImageResource},
-	"tfoot":      {"background": uriImageResource},
-	"th":         {"background": uriImageResource},
-	"thead":      {"background": uriImageResource},
-	"tr":         {"background": uriImageResource},
-	"track":      {"src": uriResource},
-	"video":      {"src": uriResource, "poster": uriImageResource},
+	"a":           {"href": uriExternal, "ping": uriExternal, "attributionsrc": uriExternal},
+	"applet":      {"code": uriResource, "codebase": uriResource, "archive": uriResource},
+	"area":        {"href": uriExternal, "ping": uriExternal, "attributionsrc": uriExternal},
+	"audio":       {"src": uriResource},
+	"base":        {"href": uriExternal},
+	"bgsound":     {"src": uriResource},
+	"blockquote":  {"cite": uriExternal},
+	"body":        {"background": uriImageResource},
+	"button":      {"formaction": uriExternal},
+	"del":         {"cite": uriExternal},
+	"embed":       {"src": uriResource, "code": uriResource, "pluginspage": uriExternal, "pluginurl": uriExternal},
+	"fencedframe": {"src": uriExternal},
+	"form":        {"action": uriExternal},
+	"frame":       {"src": uriExternal, "longdesc": uriExternal},
+	"head":        {"profile": uriExternal},
+	"html":        {"manifest": uriResource},
+	"iframe":      {"src": uriExternal, "longdesc": uriExternal, "srcdoc": uriBlocked},
+	"img":         {"src": uriImageResource, "srcset": uriResourceSet, "longdesc": uriExternal, "usemap": uriResource, "dynsrc": uriBlocked, "lowsrc": uriBlocked, "attributionsrc": uriExternal},
+	"input":       {"src": uriImageResource, "formaction": uriExternal, "usemap": uriExternal},
+	"ins":         {"cite": uriExternal},
+	"isindex":     {"action": uriExternal, "formaction": uriExternal},
+	"link":        {"href": uriExternal, "imagesrcset": uriResourceSet},
+	"meta":        {"content": uriBlocked},
+	"model":       {"src": uriResource},
+	"object":      {"data": uriResource, "codebase": uriResource, "archive": uriResource, "classid": uriResource, "usemap": uriExternal},
+	"param":       {"value": uriBlocked},
+	"portal":      {"src": uriExternal},
+	"q":           {"cite": uriExternal},
+	"script":      {"src": uriResource, "attributionsrc": uriExternal},
+	"source":      {"src": uriImageResource, "srcset": uriResourceSet},
+	"table":       {"background": uriImageResource},
+	"tbody":       {"background": uriImageResource},
+	"td":          {"background": uriImageResource},
+	"tfoot":       {"background": uriImageResource},
+	"th":          {"background": uriImageResource},
+	"thead":       {"background": uriImageResource},
+	"tr":          {"background": uriImageResource},
+	"track":       {"src": uriResource},
+	"video":       {"src": uriResource, "poster": uriImageResource},
 }

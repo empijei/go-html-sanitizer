@@ -75,11 +75,14 @@ var (
 	nameASCIIRune     = asciiTable(isNameRune)
 	spaceSepASCIIRune = asciiTable(isSpaceSeparatedTokenRune)
 
+	// relToks lists safe hyperlink relationship tokens valid on <a> and <area>
+	// (excluding "opener" and <link>-only resource-fetching tokens such as
+	// "stylesheet", "preload", "modulepreload", "prefetch", "preconnect",
+	// "prerender", "manifest", and "icon").
 	relToks = []string{
-		"alternate", "author", "bookmark", "canonical", "compression", "dns", "expect", "external",
-		"help", "icon", "license", "manifest", "me", "modulepreload", "next", "nofollow", "noopener", "noreferrer",
-		"pingback", "preconnect", "prefetch", "preload", "prerender", "prev", "privacy", "search", "stylesheet", "tag",
-		"terms-of-service", "ugc",
+		"alternate", "author", "bookmark", "external", "help", "license", "me",
+		"next", "nofollow", "noopener", "noreferrer", "prev", "privacy-policy",
+		"search", "tag", "terms-of-service", "ugc",
 	}
 	stepRelTok = match.WordsToLower(relToks...)
 	relMatcher = match.Combine(

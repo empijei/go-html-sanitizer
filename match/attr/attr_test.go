@@ -59,10 +59,18 @@ func TestMatch(t *testing.T) {
 		check(t, true, attr.Rel, "nofollow")
 		check(t, true, attr.Rel, "noopener noreferrer")
 		check(t, true, attr.Rel, "alternate  author")
+		check(t, true, attr.Rel, "privacy-policy terms-of-service")
 		check(t, false, attr.Rel, "foo")
 		check(t, false, attr.Rel, "nofollow foo")
 		check(t, false, attr.Rel, "opener")
 		check(t, false, attr.Rel, "noopener opener")
+		// Active <link>-only relationship tokens must not be accepted by attr.Rel.
+		for _, tok := range []string{
+			"stylesheet", "preload", "modulepreload", "prefetch",
+			"preconnect", "prerender", "manifest", "icon", "canonical", "pingback",
+		} {
+			check(t, false, attr.Rel, tok)
+		}
 	})
 	t.Run("shapes", func(t *testing.T) {
 		check(t, true, attr.Shapes, "rect")

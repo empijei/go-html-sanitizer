@@ -78,8 +78,9 @@ func TestURIsValid(t *testing.T) {
 	tst.Is(false, u.valid("https://trusted.example@evil.example/"), t)
 	tst.Is(false, u.valid("https://user:pass@example.com/"), t)
 
-	// data: URIs must reject query and fragment components.
+	// data: URIs must reject query and fragment components (including trailing bare "?").
 	tst.Is(false, u.valid("data:image/png;base64,iVBORw0KGgo=?extra"), t)
+	tst.Is(false, u.valid("data:image/png;base64,iVBORw0KGgo=?"), t)
 	tst.Is(false, u.valid("data:image/png;base64,iVBORw0KGgo=#frag"), t)
 
 	// Extended URI-bearing attributes are governed.
@@ -94,14 +95,25 @@ func TestURIsValid(t *testing.T) {
 		tst.Is(true, ok, t)
 		tst.Is(false, fn("https://example.com"), t)
 	}
-	fn, ok := u.Validator("portal", "src")
-	tst.Is(true, ok, t)
-	tst.Is(true, fn("https://example.com"), t)
-	tst.Is(false, fn("javascript:void(0)"), t)
+	for _, tc := range []struct{ tag, attr string }{
+		{"portal", "src"},
+		{"fencedframe", "src"},
+		{"model", "src"},
+		{"a", "attributionsrc"},
+		{"area", "attributionsrc"},
+		{"img", "attributionsrc"},
+		{"script", "attributionsrc"},
+	} {
+		fn, ok := u.Validator(tc.tag, tc.attr)
+		tst.Is(true, ok, t)
+		tst.Is(true, fn("https://example.com"), t)
+		tst.Is(false, fn("javascript:void(0)"), t)
+		tst.Is(false, fn("https://good.example https://evil.example"), t)
+	}
 
 	// Typed-nil *URIs must fail closed without panicking.
 	var nilURIs *URIs
-	fn, ok = nilURIs.Validator("a", "href")
+	fn, ok := nilURIs.Validator("a", "href")
 	tst.Is(true, ok, t)
 	tst.Is(false, fn("https://example.com"), t)
 	tst.Is(false, nilURIs.validSet("https://example.com/a.png 1x"), t)
@@ -160,6 +172,7 @@ func TestURIsExplainURI(t *testing.T) {
 		{"a", "href", "https:evil.com", "must include authority"},
 		{"a", "href", "data:image/png;base64,iVBORw0KGgo=", "only allowed on image attributes"},
 		{"img", "src", "data:image/svg+xml,<svg/>", "unsupported data: URI media type"},
+		{"img", "src", "data:image/png;base64,iVBORw0KGgo=?", "query and fragment components are not allowed"},
 		{"img", "src", "data:image/png;base64,not!valid!", "invalid base64"},
 		{"img", "srcset", "https://example.com/a.png 0x", "invalid srcset descriptor"},
 		{"iframe", "srcdoc", "<b>x</b>", "always blocked"},
@@ -181,7 +194,7 @@ func TestURIsFastPathMatchesSlowPath(t *testing.T) {
 		"LICENSE.txt", "js/jquery-3.5.1.min.js", "./a/b", "../a/b", "a/b:c", "a:b", ":foo",
 		"http://example.com", "http://example.com/path?a=1#b", "HTTP://example.com",
 		"javascript:alert(1)", "JAVASCRIPT:alert(1)", "ftp://example.com/file", "vbscript:msgbox(1)",
-		"mailto:user@example.com", "data:image/png;base64,iVBORw0KGgo=",
+		"mailto:user@example.com", "data:image/png;base64,iVBORw0KGgo=", "data:image/png;base64,iVBORw0KGgo=?",
 		"https://", "https://example.com", "https://example.com:", "https://example.com:443/a?b=1#c",
 		"https://example.com#", "https://example.com?", "https://example.com/?a=1&b=2#frag",
 		"https://example.com/a'b!c$d&e(f)g*h+i,j;k=l:m@n",
