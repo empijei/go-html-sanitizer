@@ -193,6 +193,19 @@ func TestUGCCriticalRegressions(t *testing.T) {
 		got = ugcp.SanitizeString(`<p>before</p><svg><br>x</br></svg><p>after</p>`)
 		testutil.Equal(t, `<p>before</p><br/>x<br/><p>after</p>`, got)
 	})
+
+	t.Run("marquee scope marker is removed instead of unwrapped", func(t *testing.T) {
+		testutil.Equal(t, `<p></p>`, ugcp.SanitizeString(`<p><marquee><div>x</div></marquee></p>`))
+		testutil.Equal(t, `<a href="https://example.com" rel="nofollow noreferrer ugc" target="_blank"></a>`,
+			ugcp.SanitizeString(`<a href="https://example.com"><marquee><a href="https://other.example">x</a></marquee></a>`))
+	})
+
+	t.Run("malformed http/https URLs do not trigger target=_blank injection", func(t *testing.T) {
+		for _, in := range []string{`<area href="https://user@">`, `<area href="https://[::1">`} {
+			got := ugcp.SanitizeString(in)
+			testutil.Equal(t, false, strings.Contains(got, `target="_blank"`))
+		}
+	})
 }
 
 func TestUGCHighRegressions(t *testing.T) {

@@ -168,6 +168,7 @@ func DefaultRemove() map[sanitize.TagName]string {
 		"applet":    "",
 		"embed":     "",
 		"iframe":    "",
+		"marquee":   "",
 		"math":      "",
 		"noembed":   "",
 		"noframes":  "",

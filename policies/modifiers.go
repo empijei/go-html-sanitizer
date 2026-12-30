@@ -176,24 +176,12 @@ func hasNetworkHost(raw string) bool {
 	if s[0] == '#' || (s[0] == '/' && (len(s) == 1 || s[1] != '/')) {
 		return false
 	}
-	// Fast path for common https:// and http:// URLs without unusual characters.
-	if strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://") {
-		idx := strings.Index(s, "://") + 3
-		rest := s[idx:]
-		if len(rest) == 0 || rest[0] == '/' || rest[0] == '?' || rest[0] == '#' {
-			return false
-		}
-		simple := true
-		for i := 0; i < len(s); i++ {
-			b := s[i]
-			if b < 0x20 || b == 0x7f || b == '%' {
-				simple = false
-				break
-			}
-		}
-		if simple {
-			return true
-		}
+	// Fast path for simple canonical https:// and http:// authority URLs.
+	if strings.HasPrefix(s, "https://") && isSimpleAuthorityURL(s[len("https"):]) {
+		return true
+	}
+	if strings.HasPrefix(s, "http://") && isSimpleAuthorityURL(s[len("http"):]) {
+		return true
 	}
 	// Fast reject opaque mailto: URLs (no authority host).
 	if strings.HasPrefix(s, "mailto:") && !strings.HasPrefix(s, "mailto://") {

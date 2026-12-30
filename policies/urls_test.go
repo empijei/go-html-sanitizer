@@ -208,6 +208,29 @@ var uriFastSlowSamples = []string{
 	"https://example.com/foo bar", "https://example.com/%20", "https://[::1]/a",
 }
 
+func TestHasNetworkHostMalformedURLs(t *testing.T) {
+	t.Parallel()
+	for _, bad := range []string{
+		"https://user@",
+		"https://@",
+		"https://[::1",
+		"https://example.com:abc",
+		"https://bad host",
+		"https://bad host/a",
+		"http:// b\n",
+		"http://@\n",
+	} {
+		testutil.Equal(t, false, hasNetworkHost(bad))
+	}
+	for _, good := range []string{
+		"https://example.com",
+		"http://example.com:80/a?b=1#c",
+		"https://[::1]/a",
+	} {
+		testutil.Equal(t, true, hasNetworkHost(good))
+	}
+}
+
 func TestURIsFastPathMatchesSlowPath(t *testing.T) {
 	t.Parallel()
 	for _, allowHTTP := range []bool{false, true} {
