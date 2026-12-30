@@ -89,9 +89,9 @@ const DefaultMaxDepth = 512
 var errMaxDepthExceeded = errors.New("maximum DOM nesting depth exceeded")
 
 // URIs is a validator that checks whether the given tag/attribute combination is supposed
-// to be a URI and, if so, returns the appropriate filter for it.
+// to be a URI and, if so, whether val is permitted.
 type URIs interface {
-	Validator(tag TagName, attr AttributeName) (validator AttributeFilter, applies bool)
+	ValidateURI(tag TagName, attr AttributeName, val string) (applies bool, ok bool)
 }
 
 // CloneableURIs is an optional interface that a [URIs] implementation may
@@ -142,6 +142,9 @@ type PolicyBuilder struct {
 	// attribute is removed. If the same attribute is specified in both Allow and
 	// Must for a tag, both filters must return true.
 	//
+	// Configuring the "style" attribute in Allow requires [PolicyBuilder.Style]
+	// to be non-nil; otherwise [PolicyBuilder.Build] returns an error.
+	//
 	// The special value [AllTags] can be used to allow attributes on all tags.
 	// Tag-specific rules in Allow or Must take precedence over [AllTags], so a
 	// more specific rule for a tag can tighten or loosen (e.g. via [AnyValue])
@@ -155,6 +158,9 @@ type PolicyBuilder struct {
 	// must still be present in Allow to be kept. Allowed tags that also appear
 	// in Must are kept if and only if they have all the attributes specified
 	// (matching their filters). [AllTags] is not supported in Must.
+	//
+	// Configuring the "style" attribute in Must requires [PolicyBuilder.Style]
+	// to be non-nil; otherwise [PolicyBuilder.Build] returns an error.
 	//
 	// Attributes listed in Must for an allowed tag are also permitted during
 	// attribute filtering even if not repeated in Allow; if an attribute appears
@@ -175,7 +181,8 @@ type PolicyBuilder struct {
 	// When non-nil, each "style" attribute is tokenized, screened against unsafe
 	// CSS constructs, filtered through Style, and stripped if empty. If Allow or
 	// Must also defines an AttributeFilter for "style", it is evaluated in
-	// addition to Style.
+	// addition to Style. Listing the "style" attribute in Allow or Must when
+	// Style is nil causes [PolicyBuilder.Build] to return an error.
 	Style StyleFilter
 	// ModifyAttributes modifies element attributes before attribute filtering.
 	//
@@ -251,12 +258,6 @@ func (b *PolicyBuilder) Clone() *PolicyBuilder {
 	return cp
 }
 
-// fastURIValidator is an optional fast path (implemented by *policies.URIs and
-// defaultURIPolicy) that validates URI attributes without allocating a closure.
-type fastURIValidator interface {
-	ValidateURI(tag TagName, attr AttributeName, val string) (applies bool, ok bool)
-}
-
 // MustBuild is like [PolicyBuilder.Build], but panics if building fails.
 // It is intended for initializing package-level policies from static
 // configurations.
@@ -285,11 +286,12 @@ func (b *PolicyBuilder) Build() (*Policy, error) {
 		}
 		src = wb
 	}
-	allow, err := cloneAndCheckFilter("allow", src.Allow)
+	hasStyleFilter := src.Style != nil
+	allow, err := cloneAndCheckFilter("allow", src.Allow, hasStyleFilter)
 	if err != nil {
 		return nil, err
 	}
-	must, err := cloneAndCheckFilter("must", src.Must)
+	must, err := cloneAndCheckFilter("must", src.Must, hasStyleFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -322,8 +324,6 @@ func (b *PolicyBuilder) Build() (*Policy, error) {
 			return nil, fmt.Errorf("policy URIs: %w", err)
 		}
 	}
-	fastURIs, _ := clonedURIs.(fastURIValidator)
-
 	rules := compileTagRules(allow, must, modifs, remove)
 
 	return &Policy{
@@ -331,7 +331,6 @@ func (b *PolicyBuilder) Build() (*Policy, error) {
 		globAllow: allow[AllTags],
 		globModif: modifs[AllTags],
 		uris:      clonedURIs,
-		fastURIs:  fastURIs,
 		style:     src.Style,
 		maxDepth:  src.MaxDepth,
 	}, nil
@@ -402,7 +401,7 @@ func compileTagRules(allow, must Filter, modifs Modifier, remove map[TagName]str
 	return rules
 }
 
-func cloneAndCheckFilter(field string, f Filter) (Filter, error) {
+func cloneAndCheckFilter(field string, f Filter, hasStyleFilter bool) (Filter, error) {
 	if f == nil {
 		return nil, nil
 	}
@@ -422,6 +421,9 @@ func cloneAndCheckFilter(field string, f Filter) (Filter, error) {
 		for attrName, flt := range attrs {
 			if strings.ToLower(attrName) != attrName {
 				return nil, fmt.Errorf("policy %s: attribute %q on tag %q must be lowercase", field, attrName, tag)
+			}
+			if !hasStyleFilter && attrName == "style" {
+				return nil, fmt.Errorf("policy %s: attribute %q on tag %q requires PolicyBuilder.Style to be set", field, attrName, tag)
 			}
 			if flt == nil {
 				return nil, fmt.Errorf("policy %s: nil AttributeFilter for %q.%q (use sanitize.AnyValue to allow any value)", field, tag, attrName)
@@ -443,7 +445,6 @@ type Policy struct {
 	globAllow Attributes
 	globModif []AttributeModifier
 	uris      URIs
-	fastURIs  fastURIValidator
 	style     StyleFilter
 	maxDepth  int
 }
@@ -742,11 +743,9 @@ func (p *Policy) sanitizeDOM(fr *fragment, onEvent func(Event)) error {
 	remove := removeBuf[:0]
 	var attrsArena attrArena
 	uris := p.uris
-	fastURIs := p.fastURIs
 	usingDefaultURIs := uris == nil
 	if usingDefaultURIs {
 		uris = defaultURIPolicy
-		fastURIs = defaultURIPolicy
 	}
 	maxDepth := p.maxDepth
 	if maxDepth <= 0 {
@@ -876,7 +875,7 @@ func (p *Policy) sanitizeDOM(fr *fragment, onEvent func(Event)) error {
 			sanitizeStyleAttr(tagName, &n.Attr, p.style, onEvent)
 		}
 		if len(n.Attr) > 0 {
-			p.filterAttributes(n, uris, fastURIs, usingDefaultURIs, tagName, globAllow, rule.allowAttrs, rule.mustAttrs, onEvent)
+			p.filterAttributes(n, uris, usingDefaultURIs, tagName, globAllow, rule.allowAttrs, rule.mustAttrs, onEvent)
 		}
 		if len(rule.mustAttrs) > 0 && !checkMust(rule.mustAttrs, n, tagName, onEvent) {
 			if useArena {
@@ -1044,7 +1043,7 @@ func (p *Policy) dedupeAttributes(n *html.Node, tagName TagName, onEvent func(Ev
 	n.Attr = out
 }
 
-func (p *Policy) filterAttributes(n *html.Node, uris URIs, fastURIs fastURIValidator, usingDefaultURIs bool, tagName string, globAllow, allowAttrs, mustAttrs Attributes, onEvent func(Event)) {
+func (p *Policy) filterAttributes(n *html.Node, uris URIs, usingDefaultURIs bool, tagName string, globAllow, allowAttrs, mustAttrs Attributes, onEvent func(Event)) {
 	checkDupes := len(n.Attr) > 1
 	var seen map[string]struct{}
 	useMap := len(n.Attr) > smallAttrLimit
@@ -1092,21 +1091,7 @@ func (p *Policy) filterAttributes(n *html.Node, uris URIs, fastURIs fastURIValid
 			}
 		}
 
-		var uriApplies, uriOK bool
-		var uriNilValidator bool
-		if fastURIs != nil {
-			uriApplies, uriOK = fastURIs.ValidateURI(tagName, key, attr.Val)
-		} else {
-			v, applies := uris.Validator(tagName, key)
-			uriApplies = applies
-			if applies {
-				if v == nil {
-					uriNilValidator = true
-				} else {
-					uriOK = v(attr.Val)
-				}
-			}
-		}
+		uriApplies, uriOK := uris.ValidateURI(tagName, key, attr.Val)
 		if uriApplies && !uriOK {
 			if onEvent != nil {
 				reason := ReasonURIRejected
@@ -1114,8 +1099,6 @@ func (p *Policy) filterAttributes(n *html.Node, uris URIs, fastURIs fastURIValid
 				if usingDefaultURIs {
 					reason = ReasonDefaultURIPolicy
 					detail = "PolicyBuilder.URIs is nil; set URIs to policies.NewURIs() to allow safe URLs"
-				} else if uriNilValidator {
-					detail = "URIs.Validator returned nil filter"
 				} else if eu, ok := uris.(ExplainingURIs); ok {
 					_, _, detail = eu.ExplainURI(tagName, key, attr.Val)
 				}

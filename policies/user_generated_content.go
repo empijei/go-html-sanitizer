@@ -48,9 +48,8 @@ func Base() *sanitize.PolicyBuilder {
 //   - Blocks inline "style" attributes (PolicyBuilder.Style is nil).
 //   - Validates URIs via [NewURIs] (allowing https, mailto, base64 raster image
 //     data: URIs, and relative URLs; blocking http:// and javascript:).
-//   - Requires href on <a>, src on <img>, cite on <blockquote>/<q>, and name on
-//     <map>, unwrapping those elements if the required attribute is missing or
-//     stripped.
+//   - Requires href on <a>, src on <img>, and name on <map>, unwrapping those
+//     elements if the required attribute is missing or stripped.
 //   - Applies security modifiers: [AddCrossOrigin] (crossorigin="anonymous"),
 //     [AddRel] (rel="nofollow noreferrer ugc"), [AddTarget]
 //     (target="_blank" on external links), and [PrefixIDs] ("user-content-").
@@ -141,11 +140,9 @@ func UserGeneratedContent() *sanitize.PolicyBuilder {
 		"wbr":     sanitize.NoAttributes,
 	}
 	b.Must = sanitize.Filter{
-		"a":          {"href": sanitize.AnyValue},
-		"blockquote": {"cite": sanitize.AnyValue},
-		"map":        {"name": attr.Name},
-		"q":          {"cite": sanitize.AnyValue},
-		"img":        {"src": sanitize.AnyValue},
+		"a":   {"href": sanitize.AnyValue},
+		"map": {"name": attr.Name},
+		"img": {"src": sanitize.AnyValue},
 	}
 
 	b.Allow.Add(AllowLists())

@@ -620,23 +620,52 @@ func TestPolicy_ErrorAndPanicHandling(t *testing.T) {
 		testutil.Equal(t, `<iframe></iframe><meta/><portal></portal><img/><embed/><param/><div>ok</div><a>a</a><fencedframe></fencedframe><model></model>`, got)
 	})
 
-	t.Run("custom URIs returning nil validator fails closed on attribute without panic", func(t *testing.T) {
+	t.Run("custom URIs ValidateURI blocks and allows attributes", func(t *testing.T) {
 		p := (&sanitize.PolicyBuilder{
 			Allow: sanitize.Filter{
 				"a": {"href": sanitize.AnyValue, "title": sanitize.AnyValue},
 			},
-			URIs: nilValidatorURIs{},
+			URIs: customTestURIs{},
 		}).MustBuild()
-		got := p.SanitizeString(`<a href="https://example.com" title="ok">link</a>`)
-		testutil.Equal(t, `<a title="ok">link</a>`, got)
+		got := p.SanitizeString(`<a href="https://allowed.example/x" title="ok">ok</a><a href="https://blocked.example/x" title="no">no</a>`)
+		testutil.Equal(t, `<a href="https://allowed.example/x" title="ok">ok</a><a title="no">no</a>`, got)
+	})
+
+	t.Run("Build rejects style attribute when PolicyBuilder.Style is nil", func(t *testing.T) {
+		badBuilders := []*sanitize.PolicyBuilder{
+			{Allow: sanitize.Filter{"span": {"style": sanitize.AnyValue}}},
+			{Allow: sanitize.Filter{sanitize.AllTags: {"style": sanitize.AnyValue}}},
+			{Allow: sanitize.Filter{"span": sanitize.NoAttributes}, Must: sanitize.Filter{"span": {"style": sanitize.AnyValue}}},
+		}
+		for _, b := range badBuilders {
+			_, err := b.Build()
+			testutil.True(t, err != nil)
+		}
+
+		// Allowing "style" as a tag name (not attribute) remains valid when Style is nil.
+		pTag, err := (&sanitize.PolicyBuilder{
+			Allow: sanitize.Filter{"style": sanitize.NoAttributes},
+		}).Build()
+		testutil.NoError(t, err)
+		testutil.Equal(t, `<style></style>`, pTag.SanitizeString(`<style>body{display:none}</style>`))
+
+		// Allowing/requiring "style" attribute succeeds when Style is non-nil.
+		pAttr, err := (&sanitize.PolicyBuilder{
+			Allow: sanitize.Filter{"span": {"style": func(v string) bool { return v == "color: red" }}},
+			Must:  sanitize.Filter{"span": {"style": sanitize.AnyValue}},
+			Style: func(_ sanitize.TagName, tok sanitize.StyleToken) bool { return tok.Property == "color" },
+		}).Build()
+		testutil.NoError(t, err)
+		testutil.Equal(t, `<span style="color: red">ok</span>`, pAttr.SanitizeString(`<span style="color: red">ok</span>`))
+		testutil.Equal(t, `no`, pAttr.SanitizeString(`<span style="color: blue">no</span>`))
 	})
 }
 
-type nilValidatorURIs struct{}
+type customTestURIs struct{}
 
-func (nilValidatorURIs) Validator(tag sanitize.TagName, attr sanitize.AttributeName) (sanitize.AttributeFilter, bool) {
+func (customTestURIs) ValidateURI(tag sanitize.TagName, attr sanitize.AttributeName, val string) (applies bool, ok bool) {
 	if tag == "a" && attr == "href" {
-		return nil, true
+		return true, strings.HasPrefix(val, "https://allowed.example/")
 	}
-	return nil, false
+	return false, true
 }

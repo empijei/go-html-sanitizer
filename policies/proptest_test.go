@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/empijei/go-html-sanitizer/match/uriattrs"
+	"github.com/empijei/go-html-sanitizer/internal/uriattrs"
 	"github.com/empijei/go-html-sanitizer/sanitize"
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -114,15 +114,10 @@ func TestProp_URIsMcKeemanDifferential(t *testing.T) {
 		for _, tg := range targets {
 			for _, s := range samples {
 				ap1, ok1 := u.ValidateURI(tg.Tag, tg.Attr, s)
-				flt, ap2 := u.Validator(tg.Tag, tg.Attr)
-				ok2 := true
-				if ap2 {
-					ok2 = flt(s)
-				}
-				ap3, ok3, _ := u.ExplainURI(tg.Tag, tg.Attr, s)
-				if ap1 != ap2 || ap2 != ap3 || ok1 != ok2 || ok2 != ok3 {
-					t.Fatalf("cfg=%d (%s.%s) url=%q: 3-way mismatch Validate=(%v,%v) Validator=(%v,%v) Explain=(%v,%v)",
-						ci, tg.Tag, tg.Attr, s, ap1, ok1, ap2, ok2, ap3, ok3)
+				ap2, ok2, _ := u.ExplainURI(tg.Tag, tg.Attr, s)
+				if ap1 != ap2 || ok1 != ok2 {
+					t.Fatalf("cfg=%d (%s.%s) url=%q: mismatch Validate=(%v,%v) Explain=(%v,%v)",
+						ci, tg.Tag, tg.Attr, s, ap1, ok1, ap2, ok2)
 				}
 				if ap1 && tg.Attr != "xml:base" {
 					k, _ := uriattrs.Lookup(tg.Tag, tg.Attr)
@@ -352,13 +347,13 @@ func TestProp_HasNetworkHostDifferential(t *testing.T) {
 func TestProp_ModifierCallOrderAndHardeningInvariants(t *testing.T) {
 	t.Parallel()
 
-	// Tier-1: modifiers called BEFORE vs AFTER configuring Allow/Must yield identical results.
+	// Tier-1: AddCrossOrigin, AddIFrameSandbox, and PrefixIDs work identically
+	// before vs after configuring Allow/Must; AddRel and AddTarget are applied
+	// after configuring Allow.
 	build := func(modsFirst bool) *sanitize.Policy {
 		b := Base()
-		applyMods := func() {
+		applyOrderIndependentMods := func() {
 			AddCrossOrigin(b)
-			AddRel(b)
-			AddTarget(b)
 			AddIFrameSandbox(b, SandboxAllowForms)
 			PrefixIDs(b, DefaultIDPrefix)
 		}
@@ -373,12 +368,14 @@ func TestProp_ModifierCallOrderAndHardeningInvariants(t *testing.T) {
 			b.Allow["tr"] = sanitize.NoAttributes
 		}
 		if modsFirst {
-			applyMods()
+			applyOrderIndependentMods()
 			setAllow()
 		} else {
 			setAllow()
-			applyMods()
+			applyOrderIndependentMods()
 		}
+		AddRel(b)
+		AddTarget(b)
 		// Repeated Build() and Clone() must be stable and isolated.
 		_ = b.Clone().MustBuild()
 		return b.MustBuild()

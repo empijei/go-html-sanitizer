@@ -14,7 +14,7 @@ import (
 
 	"github.com/empijei/go-html-sanitizer/match"
 	"github.com/empijei/go-html-sanitizer/match/attr"
-	"github.com/empijei/go-html-sanitizer/match/uriattrs"
+	"github.com/empijei/go-html-sanitizer/internal/uriattrs"
 	"github.com/empijei/go-html-sanitizer/policies"
 	"github.com/empijei/go-html-sanitizer/sanitize"
 	"golang.org/x/net/html"
@@ -224,10 +224,8 @@ func refSanitize(b *sanitize.PolicyBuilder, in string) (string, bool) {
 				continue
 			}
 			seen2[k] = true
-			if v, applies := uris.Validator(tag, k); applies {
-				if v == nil || !v(a.Val) {
-					continue
-				}
+			if applies, ok := uris.ValidateURI(tag, k, a.Val); applies && !ok {
+				continue
 			}
 			aFlt, inAllow := allowAttrs[k]
 			mFlt, inMust := mustAttrs[k]
@@ -314,11 +312,11 @@ func refSanitize(b *sanitize.PolicyBuilder, in string) (string, bool) {
 
 type refBlockAllURIs struct{}
 
-func (refBlockAllURIs) Validator(tag sanitize.TagName, attr sanitize.AttributeName) (sanitize.AttributeFilter, bool) {
-	if _, ok := uriattrs.Lookup(tag, attr); ok {
-		return func(string) bool { return false }, true
+func (refBlockAllURIs) ValidateURI(tag sanitize.TagName, attr sanitize.AttributeName, _ string) (applies bool, ok bool) {
+	if _, found := uriattrs.Lookup(tag, attr); found {
+		return true, false
 	}
-	return nil, false
+	return false, true
 }
 
 func TestProp_DOMRefinementModel(t *testing.T) {

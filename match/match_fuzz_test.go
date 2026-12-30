@@ -18,7 +18,9 @@ func TestRegression(t *testing.T) {
 		match.LettersAndNumbers(),
 	)
 	gotM := m.Matcher()("3jklword.045é")
-	_ = gotM
+	if !gotM {
+		t.Fatalf("expected match for %q", "3jklword.045é")
+	}
 }
 
 func FuzzAll(f *testing.F) {

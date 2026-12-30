@@ -72,10 +72,6 @@ func removeNode(n *html.Node) error {
 		n.LastChild = nil
 	}()
 
-	// TODO(empijei): if this is too complex consider transforming this code to use
-	// foreach n.ChildNodes() n.Parent.InsertBefore(child,n) + n.Parent.RemoveChild(n)
-	// which would be slower but easier to maintain.
-
 	// Make n children have n parent as parent
 	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
 		ch.Parent = n.Parent

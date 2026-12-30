@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/empijei/go-html-sanitizer/internal/testutil"
-	"github.com/empijei/go-html-sanitizer/match/uriattrs"
+	"github.com/empijei/go-html-sanitizer/internal/uriattrs"
 )
 
 func TestMatchWXDescriptor(t *testing.T) {
@@ -41,14 +41,16 @@ func TestURIsValid(t *testing.T) {
 	testutil.Equal(t, false, u.valid("data:image/png;base64,not!valid!base64"))
 
 	// iframe.srcdoc is blocked and xlink:href is validated.
-	v, ok := u.Validator("iframe", "srcdoc")
-	testutil.Equal(t, true, ok)
-	testutil.Equal(t, false, v("<b>hi</b>"))
+	applies, ok := u.ValidateURI("iframe", "srcdoc", "<b>hi</b>")
+	testutil.Equal(t, true, applies)
+	testutil.Equal(t, false, ok)
 
-	v, ok = u.Validator("a", "xlink:href")
+	applies, ok = u.ValidateURI("a", "xlink:href", "https://example.com")
+	testutil.Equal(t, true, applies)
 	testutil.Equal(t, true, ok)
-	testutil.Equal(t, true, v("https://example.com"))
-	testutil.Equal(t, false, v("javascript:void(0)"))
+	applies, ok = u.ValidateURI("a", "xlink:href", "javascript:void(0)")
+	testutil.Equal(t, true, applies)
+	testutil.Equal(t, false, ok)
 
 	// Protocol-relative URLs must be rejected even when BlockRelative is false.
 	testutil.Equal(t, false, u.valid("//example.com/path"))
@@ -89,9 +91,9 @@ func TestURIsValid(t *testing.T) {
 		{"img", "lowsrc"},
 		{"div", "xml:base"},
 	} {
-		fn, ok := u.Validator(tc.tag, tc.attr)
-		testutil.Equal(t, true, ok)
-		testutil.Equal(t, false, fn("https://example.com"))
+		applies, ok := u.ValidateURI(tc.tag, tc.attr, "https://example.com")
+		testutil.Equal(t, true, applies)
+		testutil.Equal(t, false, ok)
 	}
 	for _, tc := range []struct{ tag, attr string }{
 		{"portal", "src"},
@@ -102,18 +104,22 @@ func TestURIsValid(t *testing.T) {
 		{"img", "attributionsrc"},
 		{"script", "attributionsrc"},
 	} {
-		fn, ok := u.Validator(tc.tag, tc.attr)
+		applies, ok := u.ValidateURI(tc.tag, tc.attr, "https://example.com")
+		testutil.Equal(t, true, applies)
 		testutil.Equal(t, true, ok)
-		testutil.Equal(t, true, fn("https://example.com"))
-		testutil.Equal(t, false, fn("javascript:void(0)"))
-		testutil.Equal(t, false, fn("https://good.example https://evil.example"))
+		applies, ok = u.ValidateURI(tc.tag, tc.attr, "javascript:void(0)")
+		testutil.Equal(t, true, applies)
+		testutil.Equal(t, false, ok)
+		applies, ok = u.ValidateURI(tc.tag, tc.attr, "https://good.example https://evil.example")
+		testutil.Equal(t, true, applies)
+		testutil.Equal(t, false, ok)
 	}
 
 	// Typed-nil *URIs must fail closed without panicking.
 	var nilURIs *URIs
-	fn, ok := nilURIs.Validator("a", "href")
-	testutil.Equal(t, true, ok)
-	testutil.Equal(t, false, fn("https://example.com"))
+	applies, ok = nilURIs.ValidateURI("a", "href", "https://example.com")
+	testutil.Equal(t, true, applies)
+	testutil.Equal(t, false, ok)
 	testutil.Equal(t, false, nilURIs.validSet("https://example.com/a.png 1x"))
 	testutil.True(t, nilURIs.Clone() == nil)
 	testutil.True(t, nilURIs.CloneURIs() == nil)
@@ -136,14 +142,21 @@ func TestURIsValid(t *testing.T) {
 
 	// usemap same-document #fragment references remain allowed even when BlockRelative=true,
 	// while non-fragment URLs are rejected.
-	um, ok := u.Validator("img", "usemap")
-	testutil.Equal(t, true, ok)
-	testutil.Equal(t, true, um("#map1"))
-	testutil.Equal(t, false, um("#"))
-	testutil.Equal(t, false, um("https://example.com"))
-	testutil.Equal(t, false, um("/foo"))
-	testutil.Equal(t, false, um("//example.com"))
-	testutil.Equal(t, false, um("javascript:void(0)"))
+	for _, tc := range []struct {
+		val  string
+		want bool
+	}{
+		{"#map1", true},
+		{"#", false},
+		{"https://example.com", false},
+		{"/foo", false},
+		{"//example.com", false},
+		{"javascript:void(0)", false},
+	} {
+		applies, ok := u.ValidateURI("img", "usemap", tc.val)
+		testutil.Equal(t, true, applies)
+		testutil.Equal(t, tc.want, ok)
+	}
 }
 
 func TestURIsValidSet(t *testing.T) {

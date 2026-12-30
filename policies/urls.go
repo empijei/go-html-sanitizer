@@ -11,7 +11,7 @@ import (
 	"unicode"
 
 	"github.com/empijei/go-html-sanitizer/match"
-	"github.com/empijei/go-html-sanitizer/match/uriattrs"
+	"github.com/empijei/go-html-sanitizer/internal/uriattrs"
 	"github.com/empijei/go-html-sanitizer/sanitize"
 )
 
@@ -43,7 +43,6 @@ type URIs struct {
 	// Protocol-relative URLs ("//host/path") are always rejected regardless of
 	// BlockRelative.
 	BlockRelative bool
-	// TODO src rewriters
 }
 
 var (
@@ -108,8 +107,8 @@ func (u *URIs) ValidateURIs() error {
 	return nil
 }
 
-// ValidateURI validates a single attribute value directly without allocating a
-// closure, used as a fast path by [sanitize.Policy].
+// ValidateURI implements [sanitize.URIs], validating a single attribute value
+// directly without allocating a closure.
 func (u *URIs) ValidateURI(tag sanitize.TagName, attr sanitize.AttributeName, raw string) (applies bool, ok bool) {
 	v, exists := uriattrs.Lookup(tag, attr)
 	if !exists {
@@ -130,27 +129,6 @@ func (u *URIs) ValidateURI(tag sanitize.TagName, attr sanitize.AttributeName, ra
 		return true, u.validSet(raw)
 	}
 	return true, false
-}
-
-// Validator implements [sanitize.URIs].
-func (u *URIs) Validator(tag sanitize.TagName, attr sanitize.AttributeName) (validator sanitize.AttributeFilter, applies bool) {
-	v, ok := uriattrs.Lookup(tag, attr)
-	if !ok {
-		return nil, false
-	}
-	if attr == "xml:base" || u == nil {
-		return func(string) bool { return false }, true
-	}
-	switch v {
-	case uriattrs.Blocked:
-		return func(string) bool { return false }, true
-	case uriattrs.External, uriattrs.Resource, uriattrs.ImageResource, uriattrs.Fragment:
-		return func(raw string) bool { return u.validForType(raw, v) }, true
-	case uriattrs.ResourceSet:
-		return u.validSet, true
-	}
-	// Should not happen
-	return func(string) bool { return false }, true
 }
 
 // ExplainURI implements [sanitize.ExplainingURIs], returning a human-readable

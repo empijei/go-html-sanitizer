@@ -355,7 +355,7 @@ func TestUGCHighRegressions(t *testing.T) {
 		<-done
 	})
 
-	t.Run("AddRel evaluates filters lazily and AddTarget can be disabled by deleting target", func(t *testing.T) {
+	t.Run("AddRel and AddTarget configure eagerly and AddTarget can be disabled by deleting target", func(t *testing.T) {
 		// Enabling <link href> without an explicit "rel" rule and calling AddRel
 		// must NOT allow attacker-controlled rel="stylesheet" or rel="preload".
 		bLink := policies.Base()
@@ -365,45 +365,37 @@ func TestUGCHighRegressions(t *testing.T) {
 		testutil.Equal(t, `<link href="https://evil.example/a.css" rel="nofollow noreferrer ugc"/>`,
 			pLink.SanitizeString(`<link href="https://evil.example/a.css" rel="stylesheet preload">`))
 
-		// Calling AddRel and AddTarget BEFORE enabling tags in b.Allow
-		// must still allow and enforce rel and target without implicitly enabling tags.
-		bOrder := policies.Base()
-		policies.AddRel(bOrder)
-		policies.AddTarget(bOrder)
-		pBefore := bOrder.MustBuild()
-		testutil.Equal(t, `x`, pBefore.SanitizeString(`<a href="https://example.com">x</a>`))
+		// Calling AddRel and AddTarget when tags are not in b.Allow must not enable them.
+		bEmpty := policies.Base()
+		policies.AddRel(bEmpty)
+		policies.AddTarget(bEmpty)
+		pEmpty := bEmpty.MustBuild()
+		testutil.Equal(t, `x`, pEmpty.SanitizeString(`<a href="https://example.com">x</a>`))
 
-		bOrder.Allow["a"] = sanitize.Attributes{"href": sanitize.AnyValue}
-		pAfter := bOrder.MustBuild()
+		// Calling AddRel and AddTarget after enabling "a" enforces rel and target.
+		bAfter := policies.Base()
+		bAfter.Allow["a"] = sanitize.Attributes{"href": sanitize.AnyValue}
+		policies.AddRel(bAfter)
+		policies.AddTarget(bAfter)
+		pAfter := bAfter.MustBuild()
 		testutil.Equal(t, `<a href="https://example.com" rel="nofollow noreferrer ugc" target="_blank">x</a>`,
 			pAfter.SanitizeString(`<a href="https://example.com" rel="stylesheet external">x</a>`))
 		testutil.Equal(t, `<a href="/local" rel="nofollow noreferrer ugc">x</a>`,
 			pAfter.SanitizeString(`<a href="/local" target="_top">x</a>`))
 
-		// Calling AddRel BEFORE enabling "a" with a custom "rel" filter preserves
-		// user tokens matching the custom filter added later.
+		// Calling AddRel after enabling "a" with a custom "rel" filter preserves
+		// user tokens matching the custom filter and strips disallowed tokens.
 		bCustom := policies.Base()
-		policies.AddRel(bCustom)
 		bCustom.Allow["a"] = sanitize.Attributes{
 			"href": sanitize.AnyValue,
 			"rel":  func(v string) bool { return v == "external" },
 		}
+		policies.AddRel(bCustom)
 		pCustom := bCustom.MustBuild()
 		testutil.Equal(t, `<a href="https://example.com" rel="external nofollow noreferrer ugc">ok</a>`,
 			pCustom.SanitizeString(`<a href="https://example.com" rel="external author">ok</a>`))
-
-		// Tightening b.Allow["a"]["rel"] after AddRel (e.g. on UserGeneratedContent)
-		// evaluates lazily at Build time: disallowed tokens like "author" are stripped
-		// cleanly while required defaults remain enforced.
-		bTight := policies.UserGeneratedContent()
-		bTight.Allow["a"]["rel"] = func(v string) bool { return v == "external" }
-		pTight := bTight.MustBuild()
-		testutil.Equal(t, `<a href="https://example.com" rel="nofollow noreferrer ugc" target="_blank">ok</a>`,
-			pTight.SanitizeString(`<a href="https://example.com">ok</a>`))
-		testutil.Equal(t, `<a href="https://example.com" rel="external nofollow noreferrer ugc" target="_blank">ok</a>`,
-			pTight.SanitizeString(`<a href="https://example.com" rel="external">ok</a>`))
-		testutil.Equal(t, `<a href="https://example.com" rel="nofollow noreferrer ugc" target="_blank">stripped</a>`,
-			pTight.SanitizeString(`<a href="https://example.com" rel="author">stripped</a>`))
+		testutil.Equal(t, `<a href="https://example.com" rel="nofollow noreferrer ugc">stripped</a>`,
+			pCustom.SanitizeString(`<a href="https://example.com" rel="author">stripped</a>`))
 
 		// Deleting "target" from b.Allow["a"] on UserGeneratedContent disables
 		// target="_blank" injection while preserving rel and id prefixing.
@@ -487,6 +479,79 @@ func TestUGCHighRegressions(t *testing.T) {
 		r2 := policies.DefaultRemove()
 		_, hasScript := r2["script"]
 		testutil.Equal(t, true, hasScript)
+	})
+
+	t.Run("blockquote and q do not require cite", func(t *testing.T) {
+		testutil.Equal(t, `<blockquote>hello</blockquote><q>quote</q>`,
+			ugcp.SanitizeString(`<blockquote>hello</blockquote><q>quote</q>`))
+		testutil.Equal(t, `<blockquote cite="https://example.com">hello</blockquote><q cite="https://example.com">quote</q>`,
+			ugcp.SanitizeString(`<blockquote cite="https://example.com">hello</blockquote><q cite="https://example.com">quote</q>`))
+		testutil.Equal(t, `<blockquote>hello</blockquote><q>quote</q>`,
+			ugcp.SanitizeString(`<blockquote cite="javascript:alert(1)">hello</blockquote><q cite="javascript:alert(1)">quote</q>`))
+	})
+
+	t.Run("clearing or replacing ModifyAttributes removes prior modifiers", func(t *testing.T) {
+		// Clearing ModifyAttributes and calling PrefixIDs must NOT revive AddRel or AddTarget.
+		bPrefix := policies.UserGeneratedContent()
+		bPrefix.ModifyAttributes = nil
+		delete(bPrefix.Must["a"], "rel")
+		policies.PrefixIDs(bPrefix, "uc_")
+		pPrefix := bPrefix.MustBuild()
+		testutil.Equal(t, `<a href="https://example.com" id="uc_x">link</a>`,
+			pPrefix.SanitizeString(`<a id="x" href="https://example.com">link</a>`))
+
+		// Clearing ModifyAttributes and calling AddRel injects ONLY rel (no target).
+		bRel := policies.UserGeneratedContent()
+		bRel.ModifyAttributes = nil
+		policies.AddRel(bRel, "nofollow")
+		pRel := bRel.MustBuild()
+		testutil.Equal(t, `<a href="https://example.com" rel="nofollow">link</a>`,
+			pRel.SanitizeString(`<a href="https://example.com">link</a>`))
+
+		// Deleting "a" from ModifyAttributes and calling AddRel injects ONLY new rel on <a>,
+		// while <area> retains original UGC defaults (rel + target).
+		bDel := policies.UserGeneratedContent()
+		delete(bDel.ModifyAttributes, "a")
+		policies.AddRel(bDel, "nofollow")
+		pDel := bDel.MustBuild()
+		testutil.Equal(t, `<a href="https://example.com" rel="nofollow">link</a><area href="https://example.com" shape="default" rel="nofollow noreferrer ugc" target="_blank"/>`,
+			pDel.SanitizeString(`<a href="https://example.com">link</a><area href="https://example.com" shape="default">`))
+
+		// Clearing ModifyAttributes and calling AddTarget injects ONLY target (no rel).
+		bTarget := policies.UserGeneratedContent()
+		bTarget.ModifyAttributes = nil
+		delete(bTarget.Must["a"], "rel")
+		policies.AddTarget(bTarget)
+		pTarget := bTarget.MustBuild()
+		testutil.Equal(t, `<a href="https://example.com" target="_blank">link</a>`,
+			pTarget.SanitizeString(`<a href="https://example.com">link</a>`))
+
+		// Clone isolation when clearing ModifyAttributes on the clone.
+		orig := policies.UserGeneratedContent()
+		cp := orig.Clone()
+		cp.ModifyAttributes = nil
+		delete(cp.Must["a"], "rel")
+		policies.PrefixIDs(cp, "cp_")
+		pOrig := orig.MustBuild()
+		pCp := cp.MustBuild()
+		testutil.Equal(t, `<a href="https://example.com" id="user-content-x" rel="nofollow noreferrer ugc" target="_blank">link</a>`,
+			pOrig.SanitizeString(`<a id="x" href="https://example.com">link</a>`))
+		testutil.Equal(t, `<a href="https://example.com" id="cp_x">link</a>`,
+			pCp.SanitizeString(`<a id="x" href="https://example.com">link</a>`))
+	})
+
+	t.Run("sanitize stabilizes on regression corpus", func(t *testing.T) {
+		for _, in := range []string{
+			"<A href=0\v href>",
+			"<A href=\"\t00\">",
+			"<H1><A><H1>",
+			"<sVG 00><BR>0",
+		} {
+			first := ugcp.SanitizeString(in)
+			second := ugcp.SanitizeString(first)
+			third := ugcp.SanitizeString(second)
+			testutil.Equal(t, second, third)
+		}
 	})
 }
 
