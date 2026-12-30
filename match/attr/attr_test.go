@@ -5,11 +5,10 @@ import (
 
 	"github.com/empijei/go-html-sanitizer/match"
 	"github.com/empijei/go-html-sanitizer/match/attr"
-	"github.com/empijei/tst"
 )
 
 func TestMatch(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	check := func(t *testing.T, want bool, m match.Matcher, in string) {
 		t.Helper()
 		if m(in) == want {

@@ -4,11 +4,10 @@ import (
 	"testing"
 
 	"github.com/empijei/go-html-sanitizer/match"
-	"github.com/empijei/tst"
 )
 
 func TestASCIIPresets(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 
 	t.Run("Letters", func(t *testing.T) {
 		s := match.ASCIISetLetters().Step()
@@ -35,7 +34,7 @@ func TestASCIIPresets(t *testing.T) {
 }
 
 func TestASCIISet_Negate(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	as := match.ASCIISetFrom('1', '2')
 	check(t, as.Step(), "121", true)
 	as = as.Negate()

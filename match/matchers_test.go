@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/empijei/go-html-sanitizer/match"
-	"github.com/empijei/tst"
 )
 
 var (
@@ -27,7 +26,7 @@ func check(t *testing.T, m match.Step, in string, want bool) {
 }
 
 func TestNumberWithUnit(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	units := match.Words("cm", "px", "mm")
 	numberWithUnitAndOptSpace := match.Combine(match.Integer(), match.OptSpace(), units)
 	numberWithUnit := match.Combine(match.Integer(), units)
@@ -58,58 +57,58 @@ func TestNumberWithUnit(t *testing.T) {
 }
 
 func TestNone(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	check(t, match.None(), "", true)
 	check(t, match.None(), "some", false)
 }
 
 func TestNaN(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	check(t, match.Integer(), "NaN", false)
 }
 
 func TestNaNRange(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	check(t, match.IntegerBetween(1, 3), "NaN", false)
 }
 
 func TestUnanchored(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	m := match.Combine(match.Integer(), match.Any())
 	check(t, m, "10 this should be ignored", true)
 }
 
 func TestOverflow(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	m := match.IntegerBetween(1, 100000000000000000)
 	check(t, m, "10999999999999999999999999999", false)
 }
 
 func TestLettersNumbers(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	check(t, match.LettersAndNumbers(), "4aF8é", true)
 	check(t, match.LettersAndNumbers(), "4aF8-é", false)
 }
 
 func TestLetters(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	check(t, match.Letters(), "FégtP", true)
 	check(t, match.Letters(), "Fé1gtP", false)
 }
 
 func TestNumbers(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	check(t, match.Numbers(), "156473890", true)
 	check(t, match.Numbers(), "1e10", false)
 }
 
 func TestRGB(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	check(t, RGB, "(255, 239, 0)", true)
 }
 
 func TestOrGood(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	m := match.Combine(
 		match.Or(match.Exact("A"), match.Exact("1")),
 		match.Or(match.Exact("B"), match.Exact("2")),
@@ -119,7 +118,7 @@ func TestOrGood(t *testing.T) {
 }
 
 func TestOrBad(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	m := match.Combine(
 		match.Or(match.Exact("A"), match.Exact("1")),
 		match.Or(match.Exact("B"), match.Exact("2")),
@@ -129,7 +128,7 @@ func TestOrBad(t *testing.T) {
 }
 
 func TestASCII(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	m := match.ASCIISetFrom('a', 'b', 'c').Step()
 	check(t, m, "abc", true)
 	check(t, m, "abcd", false)
@@ -137,14 +136,14 @@ func TestASCII(t *testing.T) {
 }
 
 func TestRunes(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	m := match.Runes('A', 'é')
 	check(t, m, "AéA", true)
 	check(t, m, "b", false)
 }
 
 func TestWordsToLower(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	m := match.WordsToLower("HelloWorld", "FooBar")
 	check(t, m, "helloworld", true)
 	check(t, m, "HELLOWORLD", true)
@@ -164,7 +163,7 @@ func TestWordsToLower(t *testing.T) {
 }
 
 func TestRepeat(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	s := match.Combine(
 		match.Numbers(),
 		match.Letters(),
@@ -180,7 +179,7 @@ func TestRepeat(t *testing.T) {
 }
 
 func TestFloat(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	m := match.Float()
 	check(t, m, "+1+e-10", false)
 	check(t, m, "1.1.1e10", false)
@@ -195,7 +194,7 @@ func TestFloat(t *testing.T) {
 }
 
 func TestFloatBetween(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	m := match.FloatBetween(1, 100)
 	check(t, m, "1e2", true)
 	check(t, m, "1e1", true)
@@ -206,7 +205,7 @@ func TestFloatBetween(t *testing.T) {
 }
 
 func TestNonNegativeFloat(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	m := match.NonNegativeFloat()
 	check(t, m, "0", true)
 	check(t, m, "1", true)
@@ -228,7 +227,7 @@ func TestNonNegativeFloat(t *testing.T) {
 }
 
 func TestRunesNot(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	m := match.RunesNot('a', 'é')
 	check(t, m, "ábcd", true)
 	check(t, m, "bécd", false)
@@ -236,7 +235,7 @@ func TestRunesNot(t *testing.T) {
 }
 
 func TestEdgeCases(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	// Trie containing utf8.RuneError must terminate instead of recursing infinitely.
 	w := match.Words("\uFFFD", "ok")
 	check(t, w, "ok", true)
@@ -250,7 +249,7 @@ func TestEdgeCases(t *testing.T) {
 }
 
 func TestNonNegativeInteger(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	m := match.NonNegativeInteger()
 	check(t, m, "0", true)
 	check(t, m, "42", true)
@@ -264,7 +263,7 @@ func TestNonNegativeInteger(t *testing.T) {
 }
 
 func TestNonNegativeIntBetween(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	m := match.NonNegativeIntBetween(1, 12)
 	check(t, m, "1", true)
 	check(t, m, "01", true)
@@ -279,7 +278,7 @@ func TestNonNegativeIntBetween(t *testing.T) {
 }
 
 func TestCombineEager(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	numOrPct := match.CombineEager(match.NonNegativeInteger(), match.Exact("%"))
 	check(t, numOrPct, "100", true)
 	check(t, numOrPct, "100%", true)

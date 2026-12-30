@@ -10,26 +10,27 @@ import (
 )
 
 func TestRemoveNode(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	check := func(t *testing.T, in, want string) {
 		t.Helper()
-		parsed := tst.Do(parseInBody(strings.NewReader(in)))(t)
-		tst.Be(parsed.fakeRoot.FirstChild != nil, t)
+		a := tst.Go(t)
+		parsed := a.Do(parseInBody(strings.NewReader(in)))
+		a.Be(parsed.fakeRoot.FirstChild != nil)
 
 		root := parsed.fakeRoot.FirstChild
 
 		t.Log("Before removal:\n", render(root))
 		for desc := range root.Descendants() {
 			if len(desc.Attr) > 0 && desc.Attr[0].Val == "DELETE" {
-				tst.No(removeNode(desc), t)
+				a.No(removeNode(desc))
 			}
 		}
 		t.Log("After removal:\n", render(root))
 
 		var buf strings.Builder
-		tst.No(html.Render(&buf, root), t)
+		a.No(html.Render(&buf, root))
 		got := buf.String()
-		tst.Is(want, got, t)
+		a.Is(want, got)
 	}
 	t.Run("indent", func(t *testing.T) {
 		doc := `<div id="a">
@@ -119,9 +120,9 @@ func renderStep(sb *strings.Builder, n *html.Node, lvl int) {
 }
 
 func TestFilterAttributes(t *testing.T) {
-	tst.Go(t)
+	a := tst.Go(t)
 	doc := `<div id="a" class="b" data-c="d"></div>`
-	parsed := tst.Do(parseInBody(strings.NewReader(doc)))(t)
+	parsed := a.Do(parseInBody(strings.NewReader(doc)))
 	node := parsed.fakeRoot.FirstChild
 
 	filterAttributes(node, func(n *html.Node, attr html.Attribute) bool {
@@ -129,8 +130,8 @@ func TestFilterAttributes(t *testing.T) {
 	})
 
 	var buf strings.Builder
-	tst.No(html.Render(&buf, node), t)
+	a.No(html.Render(&buf, node))
 	got := buf.String()
 	want := `<div id="a" data-c="d"></div>`
-	tst.Is(want, got, t)
+	a.Is(want, got)
 }

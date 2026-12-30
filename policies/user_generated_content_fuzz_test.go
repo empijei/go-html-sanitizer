@@ -7,7 +7,6 @@ import (
 
 	"github.com/empijei/go-html-sanitizer/policies"
 	"github.com/empijei/go-html-sanitizer/sanitize"
-	"github.com/empijei/tst"
 	"github.com/microcosm-cc/bluemonday"
 	"golang.org/x/net/html"
 )
@@ -56,7 +55,7 @@ func FuzzSanitizeIsStable(f *testing.F) {
 }
 
 func TestRegressionSanitizeIsStable(t *testing.T) {
-	tst.Go(t)
+	t.Parallel()
 	t.Run("duplicate href", func(t *testing.T) {
 		sanitizeIsStable(t, "<A href=0\v href>")
 	})
