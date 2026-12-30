@@ -84,7 +84,7 @@ func refSanitize(b *sanitize.PolicyBuilder, in string) (string, bool) {
 	if maxDepth <= 0 {
 		maxDepth = sanitize.DefaultMaxDepth
 	}
-	var uris sanitize.URIs = b.URIs
+	uris := b.URIs
 	if uris == nil {
 		uris = refBlockAllURIs{}
 	}

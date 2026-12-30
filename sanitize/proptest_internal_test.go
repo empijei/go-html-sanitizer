@@ -10,35 +10,6 @@ import (
 	"golang.org/x/net/html"
 )
 
-// ddminSlice shrinks a slice while pred(candidate) remains true (i.e. failing).
-func ddminSlice[T any](items []T, pred func([]T) bool) []T {
-	cur := slices.Clone(items)
-	n := 2
-	for len(cur) > 0 {
-		chunkSize := (len(cur) + n - 1) / n
-		reduced := false
-		for i := 0; i < len(cur); i += chunkSize {
-			end := min(i+chunkSize, len(cur))
-			cand := make([]T, 0, len(cur)-(end-i))
-			cand = append(cand, cur[:i]...)
-			cand = append(cand, cur[end:]...)
-			if pred(cand) {
-				cur = cand
-				n = max(n-1, 2)
-				reduced = true
-				break
-			}
-		}
-		if !reduced {
-			if n >= len(cur) {
-				break
-			}
-			n = min(n*2, len(cur))
-		}
-	}
-	return cur
-}
-
 func checkDOMRepInv(root *html.Node, detached []*html.Node) error {
 	var check func(n *html.Node, parent *html.Node) error
 	check = func(n *html.Node, parent *html.Node) error {
