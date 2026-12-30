@@ -35,24 +35,25 @@ monospace`},
 		got := slices.Collect(tokenizeStyleAttr(in))
 		a.Is(want, got)
 	})
-	t.Run("hardening", func(t *testing.T) {
+	t.Run("hardening discards unexpected syntax without recovery", func(t *testing.T) {
 		a := tst.Go(t)
-		// Comments, case-insensitive !IMPORTANT, @-rule recovery, semicolon recovery.
-		in := `/* leading */ x; color: red !IMPORTANT; @unsupported { splines: reticulating } font-size: 12px !/**/important; background: \75 rl(x); margin: 1px /* unclosed`
+		// Cleanly delimited invalid declaration 'x;' is skipped; valid declaration is kept;
+		// @-rule immediately aborts parsing so nothing after it is parsed.
+		in := `x; color: red !IMPORTANT; @unsupported { splines: reticulating } font-size: 12px`
 		want := []StyleToken{
 			{Property: "color", Expression: "red", Important: true},
-			{Property: "font-size", Expression: "12px", Important: true},
 		}
-		got := slices.Collect(tokenizeStyleAttr(in))
-		a.Is(want, got)
-	})
-	t.Run("comment separates tokens", func(t *testing.T) {
-		a := tst.Go(t)
-		got := slices.Collect(tokenizeStyleAttr(`background: u/**/rl(https://example.com)`))
-		want := []StyleToken{
-			{Property: "background", Expression: "u rl(https://example.com)"},
-		}
-		a.Is(want, got)
+		a.Is(want, slices.Collect(tokenizeStyleAttr(in)))
+
+		// Comments, backslash escapes, braces, and control chars abort immediately.
+		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`/* leading */ color: red`)))
+		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`background: u/**/rl(https://example.com)`)))
+		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`font-size: 12px !/**/important`)))
+		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`background: \75 rl(x); color: red`)))
+		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`color: red*/; font-size: 12px`)))
+		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`{ color: red }; font-size: 12px`)))
+		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr("color: red\x00; font-size: 12px")))
+		a.Is([]StyleToken{{Property: "color", Expression: "red"}}, slices.Collect(tokenizeStyleAttr(`color: red; margin: 1px /* unclosed`)))
 	})
 	t.Run("unsafe expressions blocked by Style even with name-only filter", func(t *testing.T) {
 		a := tst.Go(t)
@@ -83,22 +84,22 @@ monospace`},
 		a.Is(`<span>x</span>`, pLegacy.SanitizeString(`<span style="-ms-behavior: x; binding: y; -o-link: z; -o-link-source: w">x</span>`))
 	})
 
-	t.Run("malformed parens and quotes recover without smuggling inner declarations", func(t *testing.T) {
+	t.Run("malformed parens, brackets, and quotes abort without smuggling", func(t *testing.T) {
 		a := tst.Go(t)
-		got := slices.Collect(tokenizeStyleAttr(`background: foo(bar; color: red); font-size: 12px`))
-		want := []StyleToken{
-			{Property: "font-size", Expression: "12px"},
-		}
-		a.Is(want, got)
-
-		got = slices.Collect(tokenizeStyleAttr(`background: foo(bar! color: red); font-size: 12px`))
-		a.Is(want, got)
-
-		got = slices.Collect(tokenizeStyleAttr(`font-family: "a; color: red"; font-size: 12px`))
-		a.Is(want, got)
+		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`background: foo(bar; color: red); font-size: 12px`)))
+		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`background: foo(bar! color: red); font-size: 12px`)))
+		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`font-family: "a; color: red"; font-size: 12px`)))
+		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`font-family: "a!important"; font-size: 12px`)))
+		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr("font-family: \"a\nb\"; font-size: 12px")))
+		// Interleaved/mismatched nesting order must be rejected.
+		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: ([)]; color: red`)))
+		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: [(]); color: red`)))
+		// Excessively deep nesting must be rejected.
+		deep := "width: " + strings.Repeat("(", maxCSSNestingDepth+1) + "1px" + strings.Repeat(")", maxCSSNestingDepth+1)
+		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(deep)))
 	})
 
-	t.Run("square bracket blocks are balanced and cannot smuggle across declarations", func(t *testing.T) {
+	t.Run("square bracket blocks are balanced and fail closed on malformed syntax", func(t *testing.T) {
 		a := tst.Go(t)
 		got := slices.Collect(tokenizeStyleAttr(`grid-template-columns: [main-start] 1fr [main-end]; color: red`))
 		want := []StyleToken{
@@ -107,26 +108,12 @@ monospace`},
 		}
 		a.Is(want, got)
 
-		// Unclosed '[' spanning a semicolon must not split into two declarations.
-		got = slices.Collect(tokenizeStyleAttr(`grid-template-columns: [a; color: red`))
-		a.Is([]StyleToken(nil), got)
-
-		// Semicolon or '!' inside '[...]' must discard the whole bracketed declaration and recover cleanly.
-		got = slices.Collect(tokenizeStyleAttr(`grid-template-columns: [a; color: red]; font-size: 12px`))
-		wantRecovered := []StyleToken{
-			{Property: "font-size", Expression: "12px"},
-		}
-		a.Is(wantRecovered, got)
-
-		got = slices.Collect(tokenizeStyleAttr(`grid-template-columns: [a!important]; font-size: 12px`))
-		a.Is(wantRecovered, got)
-
-		// Unmatched closing ']' or unclosed '[' at EOF must be rejected.
-		got = slices.Collect(tokenizeStyleAttr(`grid-template-columns: a]; font-size: 12px`))
-		a.Is(wantRecovered, got)
-
-		got = slices.Collect(tokenizeStyleAttr(`grid-template-columns: [a`))
-		a.Is([]StyleToken(nil), got)
+		// Unclosed '[' or ';'/'!' inside '[...]' or unmatched ']' aborts immediately.
+		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: [a; color: red`)))
+		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: [a; color: red]; font-size: 12px`)))
+		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: [a!important]; font-size: 12px`)))
+		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: a]; font-size: 12px`)))
+		a.Is([]StyleToken(nil), slices.Collect(tokenizeStyleAttr(`grid-template-columns: [a`)))
 	})
 }
 
@@ -154,6 +141,11 @@ monospace ;position :absolute;
 			}
 			if strings.Contains(tok.Expression, ";") {
 				t.Errorf("value contains ';': %q", tok.Expression)
+			}
+			if strings.ContainsAny(tok.Expression, `\{}@`+"\x00") ||
+				strings.Contains(tok.Expression, "/*") ||
+				strings.Contains(tok.Expression, "*/") {
+				t.Errorf("value contains disallowed CSS syntax: %q", tok.Expression)
 			}
 		}
 	})

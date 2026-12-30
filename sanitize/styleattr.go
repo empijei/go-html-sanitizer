@@ -4,8 +4,6 @@ import (
 	"iter"
 	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"golang.org/x/net/html"
 )
@@ -155,17 +153,15 @@ func unsafeStyleReason(tok StyleToken) string {
 }
 
 /*
-Implementation of https://drafts.csswg.org/css-style-attr/#syntax and https://www.w3.org/TR/CSS2/grammar.html
-linked by https://html.spec.whatwg.org/#the-style-attribute.
+Strict, fail-closed parser for inline HTML "style" attributes
+(https://drafts.csswg.org/css-style-attr/#syntax).
 
-The tokenizer enforces strict security invariants:
-  - CSS comments (/* ... *​/) are stripped (replaced with a single space inside
-    expressions so comments cannot glue tokens together); unclosed comments abort.
-  - Property names must be valid ASCII CSS identifiers ([a-zA-Z_-][a-zA-Z0-9_-]*).
-  - Backslash escapes (\), NUL bytes, control characters, braces ({}), @-rules,
-    and unbalanced quotes/parentheses/brackets are rejected.
-  - !important is matched case-insensitively and tolerates interleaved whitespace/comments.
-  - Malformed declarations are discarded up to the next top-level semicolon.
+Only simple "property: value [!important]" declarations separated by ';' are
+accepted. Any unexpected or structurally ambiguous syntax — CSS comments
+(/* *​/), backslash escapes (\), braces ({}), @-rules, NUL/control characters,
+deeply nested or unbalanced quotes/parentheses/brackets, or ';'/'!' inside
+strings or groups — immediately aborts parsing and discards the rest of the
+attribute rather than attempting browser-style error recovery.
 */
 
 // StyleToken is a token obtained from parsing a style attribute.
@@ -201,6 +197,20 @@ func serializeStyle(toks iter.Seq[StyleToken]) string {
 	return sb.String()
 }
 
+func isCSSSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f'
+}
+
+func trimCSSSpace(s string) string {
+	for len(s) > 0 && isCSSSpace(s[0]) {
+		s = s[1:]
+	}
+	for len(s) > 0 && isCSSSpace(s[len(s)-1]) {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
 func isCSSIdentStart(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-' || b == '_'
 }
@@ -209,297 +219,38 @@ func isCSSIdentChar(b byte) bool {
 	return isCSSIdentStart(b) || (b >= '0' && b <= '9')
 }
 
-// cssCursor advances through a CSS style attribute string without manual
-// index arithmetic.
-type cssCursor struct {
-	s string
-}
-
-func (c *cssCursor) eof() bool {
-	return len(c.s) == 0
-}
-
-func (c *cssCursor) peekByte() byte {
-	return c.s[0]
-}
-
-func (c *cssCursor) nextByte() byte {
-	b := c.s[0]
-	c.s = c.s[1:]
-	return b
-}
-
-func (c *cssCursor) hasPrefix(prefix string) bool {
-	return strings.HasPrefix(c.s, prefix)
-}
-
-func (c *cssCursor) consumePrefix(prefix string) bool {
-	rest, ok := strings.CutPrefix(c.s, prefix)
-	if !ok {
+func isCSSIdent(s string) bool {
+	if len(s) == 0 || !isCSSIdentStart(s[0]) {
 		return false
 	}
-	c.s = rest
-	return true
-}
-
-func (c *cssCursor) consumePrefixFold(prefix string) bool {
-	if len(c.s) < len(prefix) || !strings.EqualFold(c.s[:len(prefix)], prefix) {
-		return false
-	}
-	c.s = c.s[len(prefix):]
-	return true
-}
-
-func (c *cssCursor) peekRune() (r rune, size int) {
-	return utf8.DecodeRuneInString(c.s)
-}
-
-func (c *cssCursor) nextRune() (r rune, ok bool) {
-	if c.eof() {
-		return 0, false
-	}
-	r, size := utf8.DecodeRuneInString(c.s)
-	c.s = c.s[size:]
-	return r, true
-}
-
-// consumeComment consumes a CSS comment starting at the cursor.
-// It returns consumed=true if a comment started at the cursor, and closed=false
-// if the comment was unterminated (exhausting the cursor).
-func (c *cssCursor) consumeComment() (consumed, closed bool) {
-	if !c.consumePrefix("/*") {
-		return false, true
-	}
-	_, after, found := strings.Cut(c.s, "*/")
-	if !found {
-		c.s = ""
-		return true, false
-	}
-	c.s = after
-	return true, true
-}
-
-// skipSpaceAndComments skips whitespace and CSS comments.
-// Returns false if an unclosed comment is encountered.
-func (c *cssCursor) skipSpaceAndComments() bool {
-	for !c.eof() {
-		if consumed, closed := c.consumeComment(); consumed {
-			if !closed {
-				return false
-			}
-			continue
+	for i := 1; i < len(s); i++ {
+		if !isCSSIdentChar(s[i]) {
+			return false
 		}
-		r, size := c.peekRune()
-		if size == 0 || !unicode.IsSpace(r) {
-			break
-		}
-		c.s = c.s[size:]
 	}
 	return true
 }
 
-func (c *cssCursor) readIdent() string {
-	start := c.s
-	if c.eof() || !isCSSIdentStart(c.peekByte()) {
-		return ""
-	}
-	c.nextByte()
-	for !c.eof() && isCSSIdentChar(c.peekByte()) {
-		c.nextByte()
-	}
-	return start[:len(start)-len(c.s)]
-}
-
-// skipMalformedDecl advances past a malformed declaration (or at-rule block)
-// to the start of the next declaration. Exhausts the cursor if the input ends
-// or contains an unclosed comment/string/block.
-func (c *cssCursor) skipMalformedDecl(isAtRule bool) {
-	c.skipMalformedDeclFrom(isAtRule, 0, 0, 0)
-}
-
-func (c *cssCursor) skipMalformedDeclFrom(isAtRule bool, inQuote byte, parenDepth, bracketDepth int) {
-	var braceDepth int
-	for !c.eof() {
-		if inQuote != 0 {
-			switch c.nextByte() {
-			case '\\':
-				if !c.eof() {
-					c.nextByte()
-				}
-			case inQuote, '\n', '\r', '\f':
-				inQuote = 0
-			}
-			continue
-		}
-		if consumed, closed := c.consumeComment(); consumed {
-			if !closed {
-				return
-			}
-			continue
-		}
-		switch b := c.nextByte(); b {
-		case '"', '\'':
-			inQuote = b
-		case '{':
-			braceDepth++
-		case '}':
-			if braceDepth > 0 {
-				braceDepth--
-				if isAtRule && braceDepth == 0 && parenDepth == 0 && bracketDepth == 0 {
-					return
-				}
-			}
-		case '(':
-			parenDepth++
-		case ')':
-			if parenDepth > 0 {
-				parenDepth--
-			}
-		case '[':
-			bracketDepth++
-		case ']':
-			if bracketDepth > 0 {
-				bracketDepth--
-			}
-		case ';':
-			if braceDepth == 0 && parenDepth == 0 && bracketDepth == 0 {
-				return
-			}
-		}
-	}
-}
-
-// parsePrio parses the text after '!' up to ';' or EOF.
-// Returns true if it matches "important" (case-insensitively) with only
-// optional whitespace/comments around it.
-func (c *cssCursor) parsePrio() bool {
-	if !c.skipSpaceAndComments() {
+func equalFoldASCII(a, b string) bool {
+	if len(a) != len(b) {
 		return false
 	}
-	if !c.consumePrefixFold("important") {
-		c.skipMalformedDecl(false)
-		return false
+	for i := 0; i < len(a); i++ {
+		ca, cb := a[i], b[i]
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
 	}
-	if !c.skipSpaceAndComments() {
-		return false
-	}
-	if c.eof() || c.consumePrefix(";") {
-		return true
-	}
-	c.skipMalformedDecl(false)
-	return false
+	return true
 }
 
-// parseExpr parses the expression (and optional !important) after ':'.
-func (c *cssCursor) parseExpr() (expr string, important bool, valid bool) {
-	var (
-		sb           strings.Builder
-		inQuote      byte
-		parenDepth   int
-		bracketDepth int
-	)
-	for !c.eof() {
-		if inQuote != 0 {
-			r, ok := c.nextRune()
-			if !ok {
-				return "", false, false
-			}
-			if r == rune(inQuote) {
-				inQuote = 0
-				sb.WriteRune(r)
-				continue
-			}
-			if r == '\n' || r == '\r' || r == '\f' {
-				// Unescaped newline terminates a CSS string token.
-				c.skipMalformedDeclFrom(false, 0, parenDepth, bracketDepth)
-				return "", false, false
-			}
-			if r == '\\' {
-				if !c.eof() {
-					c.nextByte()
-				}
-				c.skipMalformedDeclFrom(false, inQuote, parenDepth, bracketDepth)
-				return "", false, false
-			}
-			if r == '\x00' || r < 0x20 || r == 0x7f || r == ';' || r == '!' {
-				c.skipMalformedDeclFrom(false, inQuote, parenDepth, bracketDepth)
-				return "", false, false
-			}
-			sb.WriteRune(r)
-			continue
-		}
-
-		if consumed, closed := c.consumeComment(); consumed {
-			if !closed {
-				return "", false, false
-			}
-			// Replace comments with a single space so comments cannot fuse
-			// adjacent tokens into a different token (e.g. u/**/rl(...)).
-			sb.WriteByte(' ')
-			continue
-		}
-
-		// Peek first so '{' remains visible to skipMalformedDecl.
-		r, _ := c.peekRune()
-		if r == '\\' || r == '\x00' || r == '{' || r == '}' || r == '@' {
-			c.skipMalformedDeclFrom(false, 0, parenDepth, bracketDepth)
-			return "", false, false
-		}
-		r, _ = c.nextRune()
-		switch {
-		case r == '"' || r == '\'':
-			inQuote = byte(r)
-			sb.WriteRune(r)
-		case r == '(':
-			parenDepth++
-			sb.WriteRune(r)
-		case r == ')':
-			if parenDepth == 0 {
-				c.skipMalformedDeclFrom(false, 0, 0, bracketDepth)
-				return "", false, false
-			}
-			parenDepth--
-			sb.WriteRune(r)
-		case r == '[':
-			bracketDepth++
-			sb.WriteRune(r)
-		case r == ']':
-			if bracketDepth == 0 {
-				c.skipMalformedDeclFrom(false, 0, parenDepth, 0)
-				return "", false, false
-			}
-			bracketDepth--
-			sb.WriteRune(r)
-		case (r < 0x20 && r != '\t' && r != '\n' && r != '\r' && r != '\f') || r == 0x7f:
-			c.skipMalformedDeclFrom(false, 0, parenDepth, bracketDepth)
-			return "", false, false
-		case r == ';':
-			if parenDepth != 0 || bracketDepth != 0 {
-				c.skipMalformedDeclFrom(false, 0, parenDepth, bracketDepth)
-				return "", false, false
-			}
-			expr = strings.TrimSpace(sb.String())
-			return expr, false, expr != ""
-		case r == '!':
-			if parenDepth != 0 || bracketDepth != 0 {
-				c.skipMalformedDeclFrom(false, 0, parenDepth, bracketDepth)
-				return "", false, false
-			}
-			if !c.parsePrio() {
-				return "", false, false
-			}
-			expr = strings.TrimSpace(sb.String())
-			return expr, true, expr != ""
-		default:
-			sb.WriteRune(r)
-		}
-	}
-	if inQuote != 0 || parenDepth != 0 || bracketDepth != 0 {
-		return "", false, false
-	}
-	expr = strings.TrimSpace(sb.String())
-	return expr, false, expr != ""
-}
+const maxCSSNestingDepth = 32
 
 func tokenizeStyleAttr(val string) iter.Seq[StyleToken] {
 	return tokenizeStyleAttrWithHook(val, nil)
@@ -507,69 +258,125 @@ func tokenizeStyleAttr(val string) iter.Seq[StyleToken] {
 
 func tokenizeStyleAttrWithHook(val string, onMalformed func(detail string)) iter.Seq[StyleToken] {
 	return func(yield func(StyleToken) bool) {
-		c := &cssCursor{s: val}
-		for !c.eof() {
-			if !c.skipSpaceAndComments() {
-				if onMalformed != nil {
-					onMalformed("unclosed CSS comment")
-				}
+		malformed := func(detail string) {
+			if onMalformed != nil {
+				onMalformed(detail)
+			}
+		}
+
+		var stack [maxCSSNestingDepth]byte
+		for i := 0; i < len(val); {
+			for i < len(val) && (isCSSSpace(val[i]) || val[i] == ';') {
+				i++
+			}
+			if i >= len(val) {
 				return
 			}
-			if c.eof() {
+
+			start := i
+			var inQuote byte
+			depth := 0
+			for ; i < len(val); i++ {
+				b := val[i]
+				if b == ';' && inQuote == 0 && depth == 0 {
+					break
+				}
+				if b == '\\' || b == '{' || b == '}' || b == 0x7f || (b < 0x20 && !isCSSSpace(b)) {
+					malformed("disallowed character in style attribute")
+					return
+				}
+				if b == '@' {
+					malformed("@-rule not allowed in style attribute")
+					return
+				}
+				if (b == '/' && i+1 < len(val) && val[i+1] == '*') ||
+					(b == '*' && i+1 < len(val) && val[i+1] == '/') {
+					malformed("CSS comments are not allowed in style attribute")
+					return
+				}
+				if inQuote != 0 {
+					if b == inQuote {
+						inQuote = 0
+					} else if b == '\n' || b == '\r' || b == '\f' || b == ';' || b == '!' {
+						malformed("invalid character inside CSS string")
+						return
+					}
+					continue
+				}
+				switch b {
+				case '"', '\'':
+					inQuote = b
+				case '(':
+					if depth == len(stack) {
+						malformed("CSS nesting too deep")
+						return
+					}
+					stack[depth] = ')'
+					depth++
+				case '[':
+					if depth == len(stack) {
+						malformed("CSS nesting too deep")
+						return
+					}
+					stack[depth] = ']'
+					depth++
+				case ')', ']':
+					if depth == 0 || stack[depth-1] != b {
+						malformed("unbalanced CSS delimiter")
+						return
+					}
+					depth--
+				case '!', ';':
+					if depth != 0 {
+						malformed("unexpected delimiter inside CSS group")
+						return
+					}
+				}
+			}
+			if inQuote != 0 || depth != 0 {
+				malformed("unclosed CSS string or group")
 				return
 			}
-			if c.consumePrefix(";") {
+
+			decl := val[start:i]
+			if i < len(val) && val[i] == ';' {
+				i++
+			}
+			tok, detail, ok := parseStyleDecl(decl)
+			if !ok {
+				malformed(detail)
 				continue
 			}
-			if c.hasPrefix("@") {
-				if onMalformed != nil {
-					onMalformed("@-rule not allowed in style attribute")
-				}
-				c.skipMalformedDecl(true)
-				continue
-			}
-			ident := c.readIdent()
-			if ident == "" {
-				if onMalformed != nil {
-					onMalformed("invalid CSS property name")
-				}
-				c.skipMalformedDecl(false)
-				continue
-			}
-			prop := strings.ToLower(ident)
-			if !c.skipSpaceAndComments() {
-				if onMalformed != nil {
-					onMalformed("unclosed CSS comment after property " + prop)
-				}
-				return
-			}
-			if c.eof() {
-				if onMalformed != nil {
-					onMalformed("missing ':' after property " + prop)
-				}
-				return
-			}
-			if !c.consumePrefix(":") {
-				if onMalformed != nil {
-					onMalformed("missing ':' after property " + prop)
-				}
-				c.skipMalformedDecl(false)
-				continue
-			}
-			expr, important, valid := c.parseExpr()
-			if !valid {
-				if onMalformed != nil {
-					onMalformed("invalid CSS expression for property " + prop)
-				}
-				continue
-			}
-			if !yield(StyleToken{
-				Property:   prop,
-				Expression: expr,
-				Important:  important,
-			}) {
+			if !yield(tok) {
 				return
 			}
 		}
 	}
+}
+
+func parseStyleDecl(decl string) (tok StyleToken, detail string, ok bool) {
+	rawProp, rawVal, hasColon := strings.Cut(decl, ":")
+	if !hasColon {
+		return StyleToken{}, "missing ':' in CSS declaration", false
+	}
+	prop := trimCSSSpace(rawProp)
+	if !isCSSIdent(prop) {
+		return StyleToken{}, "invalid CSS property name", false
+	}
+	prop = strings.ToLower(prop)
+
+	rawExpr, prio, hasBang := strings.Cut(rawVal, "!")
+	if hasBang && !equalFoldASCII(trimCSSSpace(prio), "important") {
+		return StyleToken{}, "invalid !important suffix for property " + prop, false
+	}
+
+	expr := strings.TrimSpace(rawExpr)
+	if expr == "" {
+		return StyleToken{}, "empty CSS expression for property " + prop, false
+	}
+	return StyleToken{
+		Property:   prop,
+		Expression: expr,
+		Important:  hasBang,
+	}, "", true
 }
