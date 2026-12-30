@@ -196,12 +196,21 @@ even if user-provided modifiers or matchers panic.
 
 If something goes wrong it returns the empty string.
 
-If you need to know if errors occurred during sanitization:
+To observe errors in production or trace every keep/drop/modify
+decision while debugging, pass a `*sanitize.Inspector` to `SanitizeInspect`:
 
 ```go
-err := policy.SanitizeInspect(dst, src, func(msg string, err error) {
-    log.Printf("Sanitizer message: %s, error: %v", msg, err)
+// Production error logging (OnEvent is nil -> zero per-node overhead):
+err := policy.SanitizeInspect(dst, src, &sanitize.Inspector{
+	OnError: func(msg string, err error) {
+		log.Printf("Sanitizer error [%s]: %v", msg, err)
+	},
 })
+
+// Debug mode: collect every keep/drop/unwrap/remove/modify/style decision:
+var tr sanitize.Trace
+err = policy.SanitizeInspect(dst, src, tr.Inspector())
+fmt.Print(tr.String())
 ```
 
 ## Threat Model and Security

@@ -33,8 +33,10 @@ func sanit(t *testing.T, in string) string {
 	t.Helper()
 	var sb strings.Builder
 	var sanitErr error
-	err := ugc.SanitizeInspect(&sb, strings.NewReader(in), func(msg string, err error) {
-		sanitErr = fmt.Errorf("%s: %w", msg, err)
+	err := ugc.SanitizeInspect(&sb, strings.NewReader(in), &sanitize.Inspector{
+		OnError: func(msg string, err error) {
+			sanitErr = fmt.Errorf("%s: %w", msg, err)
+		},
 	})
 	if err != nil {
 		t.Errorf("Unexpected copy error: %v", sanitErr)

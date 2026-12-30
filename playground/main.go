@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/empijei/go-html-sanitizer/policies"
+	"github.com/empijei/go-html-sanitizer/sanitize"
 	"github.com/empijei/srpc"
 	"github.com/microcosm-cc/bluemonday"
 )
@@ -20,11 +21,17 @@ import (
 //go:embed index.html
 var indexHTML string
 
+type TraceEntry struct {
+	Action  string
+	Summary string
+}
+
 type Response struct {
 	TookDOMUs    int64
 	DOMSanitized string
 	TOKSanitized string
 	TookTOKUs    int64
+	Trace        []TraceEntry
 }
 
 var SanitizeEP = srpc.NewEndpointJSON[Response, string](http.MethodPost, "/api/sanitize.json")
@@ -62,6 +69,22 @@ func main() {
 		start := time.Now()
 		resp.DOMSanitized = p.SanitizeString(req)
 		resp.TookDOMUs = time.Since(start).Microseconds()
+
+		var tr sanitize.Trace
+		_ = p.SanitizeInspect(io.Discard, strings.NewReader(req), tr.Inspector())
+		resp.Trace = make([]TraceEntry, 0, len(tr.Errors)+len(tr.Events))
+		for _, e := range tr.Errors {
+			resp.Trace = append(resp.Trace, TraceEntry{
+				Action:  "error",
+				Summary: e.String(),
+			})
+		}
+		for _, ev := range tr.Events {
+			resp.Trace = append(resp.Trace, TraceEntry{
+				Action:  ev.Action.String(),
+				Summary: ev.String(),
+			})
+		}
 
 		start = time.Now()
 		resp.TOKSanitized = bm.Sanitize(req)

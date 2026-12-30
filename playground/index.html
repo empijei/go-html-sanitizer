@@ -68,6 +68,68 @@
           padding: 6px 12px;
           font-size: 12px;
           font-weight: bold;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+        }
+
+        .toggle-btn {
+          background: transparent;
+          color: var(--text-label);
+          border: 1px solid currentColor;
+          border-radius: 3px;
+          padding: 1px 6px;
+          font-size: 11px;
+          cursor: pointer;
+          opacity: 0.85;
+        }
+
+        .toggle-btn:hover {
+          opacity: 1;
+        }
+
+        .trace-list {
+          flex: 1;
+          overflow: auto;
+          padding: 6px 8px;
+          font-family: monospace;
+          font-size: 11.5px;
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+        }
+
+        .trace-row {
+          display: flex;
+          align-items: flex-start;
+          gap: 6px;
+          line-height: 1.35;
+          word-break: break-word;
+        }
+
+        .badge {
+          flex-shrink: 0;
+          padding: 1px 5px;
+          border-radius: 3px;
+          font-size: 10px;
+          font-weight: bold;
+          text-transform: uppercase;
+          color: #fff;
+          background: #666;
+        }
+
+        .badge-kept { background: #2e7d32; }
+        .badge-modified { background: #1565c0; }
+        .badge-dropped { background: #c62828; }
+        .badge-removed { background: #ad1457; }
+        .badge-unwrapped { background: #ef6c00; }
+        .badge-stripped-children { background: #6a1b9a; }
+        .badge-error { background: #b71c1c; }
+
+        .trace-empty {
+          opacity: 0.65;
+          padding: 6px;
         }
 
         textarea, pre, .preview {
@@ -106,7 +168,9 @@
         domSanitized: { type: String },
         tokSanitized: { type: String },
         tookDOM: { type: Number },
-        tookTOK: { type: Number }
+        tookTOK: { type: Number },
+        trace: { type: Array },
+        showKept: { type: Boolean }
       };
 
       constructor() {
@@ -123,6 +187,8 @@
         this.tokSanitized = '';
         this.tookDOM = 0;
         this.tookTOK = 0;
+        this.trace = [];
+        this.showKept = false;
       }
 
       async fetchSanitization(htmlInput) {
@@ -140,9 +206,14 @@
           this.tokSanitized = data.TOKSanitized;
           this.tookDOM = data.TookDOMUs;
           this.tookTOK = data.TookTOKUs;
+          this.trace = data.Trace || [];
         } catch (error) {
           console.error("Sanitization fetch failed:", error);
         }
+      }
+
+      toggleShowKept() {
+        this.showKept = !this.showKept;
       }
 
       handleInput(e) {
@@ -155,11 +226,36 @@
       }
 
       render() {
+        const visibleTrace = this.showKept
+          ? this.trace
+          : this.trace.filter((e) => e.Action !== 'kept');
         return html`
           <div class="main-grid">
-            <div class="panel input-col">
-              <div class="label">Input HTML</div>
-              <textarea .value="${this.input}" @input="${this.handleInput}"></textarea>
+            <div class="split-col">
+              <div class="panel">
+                <div class="label">Input HTML</div>
+                <textarea .value="${this.input}" @input="${this.handleInput}"></textarea>
+              </div>
+              <div class="panel">
+                <div class="label">
+                  <span>DOM Debug Trace (${visibleTrace.length}/${this.trace.length})</span>
+                  <button class="toggle-btn" @click="${this.toggleShowKept}">
+                    ${this.showKept ? 'Hide kept' : 'Show kept'}
+                  </button>
+                </div>
+                <div class="trace-list">
+                  ${visibleTrace.length === 0
+                    ? html`<div class="trace-empty">No events</div>`
+                    : visibleTrace.map(
+                        (e) => html`
+                          <div class="trace-row">
+                            <span class="badge badge-${e.Action}">${e.Action}</span>
+                            <span>${e.Summary}</span>
+                          </div>
+                        `
+                      )}
+                </div>
+              </div>
             </div>
 
             <div class="split-col">

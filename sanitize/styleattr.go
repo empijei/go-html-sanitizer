@@ -36,12 +36,21 @@ import (
 //	}
 type StyleFilter func(tag TagName, style StyleToken) (keep bool)
 
-func sanitizeStyleAttr(tag TagName, attrs *[]html.Attribute, sf StyleFilter) {
+func sanitizeStyleAttr(tag TagName, attrs *[]html.Attribute, sf StyleFilter, onEvent func(Event)) {
 	pos := -1
 	out := (*attrs)[:0]
 	for _, a := range *attrs {
 		if a.Namespace == "" && a.Key == "style" {
 			if pos != -1 {
+				if onEvent != nil {
+					onEvent(Event{
+						Action: ActionDropped,
+						Reason: ReasonDuplicateAttr,
+						Tag:    tag,
+						Attr:   "style",
+						Value:  a.Val,
+					})
+				}
 				continue // drop duplicate style attributes (keeping only the first)
 			}
 			pos = len(out)
@@ -58,14 +67,55 @@ func sanitizeStyleAttr(tag TagName, attrs *[]html.Attribute, sf StyleFilter) {
 		return
 	}
 
+	var onMalformed func(detail string)
+	if onEvent != nil {
+		onMalformed = func(detail string) {
+			onEvent(Event{
+				Action: ActionDropped,
+				Reason: ReasonStyleMalformed,
+				Tag:    tag,
+				Attr:   "style",
+				Detail: detail,
+			})
+		}
+	}
+
 	style := &(*attrs)[pos]
 	style.Val = serializeStyle(func(yield func(StyleToken) bool) {
-		for tok := range tokenizeStyleAttr(style.Val) {
-			if isUnsafeStyleToken(tok) {
+		for tok := range tokenizeStyleAttrWithHook(style.Val, onMalformed) {
+			if unsafeReason := unsafeStyleReason(tok); unsafeReason != "" {
+				if onEvent != nil {
+					onEvent(Event{
+						Action: ActionDropped,
+						Reason: ReasonStyleUnsafe,
+						Tag:    tag,
+						Attr:   "style",
+						Style:  tok,
+						Detail: unsafeReason,
+					})
+				}
 				continue
 			}
 			if !sf(tag, tok) {
+				if onEvent != nil {
+					onEvent(Event{
+						Action: ActionDropped,
+						Reason: ReasonStyleFilterRejected,
+						Tag:    tag,
+						Attr:   "style",
+						Style:  tok,
+					})
+				}
 				continue
+			}
+			if onEvent != nil {
+				onEvent(Event{
+					Action: ActionKept,
+					Reason: ReasonStyleAllowed,
+					Tag:    tag,
+					Attr:   "style",
+					Style:  tok,
+				})
 			}
 			if !yield(tok) {
 				return
@@ -77,10 +127,10 @@ func sanitizeStyleAttr(tag TagName, attrs *[]html.Attribute, sf StyleFilter) {
 	}
 }
 
-func isUnsafeStyleToken(tok StyleToken) bool {
+func unsafeStyleReason(tok StyleToken) string {
 	switch tok.Property {
 	case "behavior", "-ms-behavior", "-moz-binding", "binding", "-o-link", "-o-link-source":
-		return true
+		return "disallowed property " + tok.Property
 	}
 	low := strings.ToLower(tok.Expression)
 	for _, bad := range []string{
@@ -98,10 +148,10 @@ func isUnsafeStyleToken(tok StyleToken) bool {
 		"@import",
 	} {
 		if strings.Contains(low, bad) {
-			return true
+			return "disallowed CSS construct " + bad
 		}
 	}
-	return false
+	return ""
 }
 
 /*
@@ -433,34 +483,65 @@ func (c *cssCursor) parseExpr() (expr string, important bool, valid bool) {
 }
 
 func tokenizeStyleAttr(val string) iter.Seq[StyleToken] {
+	return tokenizeStyleAttrWithHook(val, nil)
+}
+
+func tokenizeStyleAttrWithHook(val string, onMalformed func(detail string)) iter.Seq[StyleToken] {
 	return func(yield func(StyleToken) bool) {
 		c := &cssCursor{s: val}
 		for !c.eof() {
-			if !c.skipSpaceAndComments() || c.eof() {
+			if !c.skipSpaceAndComments() {
+				if onMalformed != nil {
+					onMalformed("unclosed CSS comment")
+				}
+				return
+			}
+			if c.eof() {
 				return
 			}
 			if c.consumePrefix(";") {
 				continue
 			}
 			if c.hasPrefix("@") {
+				if onMalformed != nil {
+					onMalformed("@-rule not allowed in style attribute")
+				}
 				c.skipMalformedDecl(true)
 				continue
 			}
 			ident := c.readIdent()
 			if ident == "" {
+				if onMalformed != nil {
+					onMalformed("invalid CSS property name")
+				}
 				c.skipMalformedDecl(false)
 				continue
 			}
 			prop := strings.ToLower(ident)
-			if !c.skipSpaceAndComments() || c.eof() {
+			if !c.skipSpaceAndComments() {
+				if onMalformed != nil {
+					onMalformed("unclosed CSS comment after property " + prop)
+				}
+				return
+			}
+			if c.eof() {
+				if onMalformed != nil {
+					onMalformed("missing ':' after property " + prop)
+				}
 				return
 			}
 			if !c.consumePrefix(":") {
+				if onMalformed != nil {
+					onMalformed("missing ':' after property " + prop)
+				}
 				c.skipMalformedDecl(false)
 				continue
 			}
 			expr, important, valid := c.parseExpr()
 			if !valid {
+				if onMalformed != nil {
+					onMalformed("invalid CSS expression for property " + prop)
+				}
 				continue
 			}
 			if !yield(StyleToken{

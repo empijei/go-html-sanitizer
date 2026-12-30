@@ -1,6 +1,7 @@
 package policies
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/empijei/tst"
@@ -142,4 +143,32 @@ func TestURIsValidSet(t *testing.T) {
 	tst.Is(false, u.validSet("https://example.com/a.png 1x\u00a0, https://example.com/b.png"), t)
 	tst.Is(false, u.validSet("https://example.com/a.png 1x, javascript:void(0) 2x"), t)
 	tst.Is(false, u.validSet("//example.com/a.png 1x"), t)
+}
+
+func TestURIsExplainURI(t *testing.T) {
+	tst.Go(t)
+	u := NewURIs()
+
+	cases := []struct {
+		tag, attr, val string
+		wantSubstr     string
+	}{
+		{"a", "href", "javascript:alert(1)", `scheme "javascript" is not allowed`},
+		{"a", "href", "//example.com/x", "protocol-relative"},
+		{"a", "href", "https://user:pass@example.com/", "userinfo credentials"},
+		{"a", "href", "https://:443", "missing hostname"},
+		{"a", "href", "https:evil.com", "must include authority"},
+		{"a", "href", "data:image/png;base64,iVBORw0KGgo=", "only allowed on image attributes"},
+		{"img", "src", "data:image/svg+xml,<svg/>", "unsupported data: URI media type"},
+		{"img", "src", "data:image/png;base64,not!valid!", "invalid base64"},
+		{"img", "srcset", "https://example.com/a.png 0x", "invalid srcset descriptor"},
+		{"iframe", "srcdoc", "<b>x</b>", "always blocked"},
+		{"div", "xml:base", "https://example.com", "xml:base attribute is always blocked"},
+	}
+	for _, tc := range cases {
+		applies, ok, reason := u.ExplainURI(tc.tag, tc.attr, tc.val)
+		tst.Is(true, applies, t)
+		tst.Is(false, ok, t)
+		tst.Be(strings.Contains(reason, tc.wantSubstr), t)
+	}
 }

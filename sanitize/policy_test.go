@@ -263,9 +263,11 @@ func TestPolicy_Sanitize(t *testing.T) {
 		var gotMsg string
 		var gotErr error
 		var out bytes.Buffer
-		err := p.SanitizeInspect(&out, strings.NewReader(tooDeep), func(msg string, e error) {
-			gotMsg = msg
-			gotErr = e
+		err := p.SanitizeInspect(&out, strings.NewReader(tooDeep), &sanitize.Inspector{
+			OnError: func(msg string, e error) {
+				gotMsg = msg
+				gotErr = e
+			},
 		})
 		tst.No(err, t)
 		tst.Is("", out.String(), t)
@@ -465,9 +467,11 @@ func TestPolicy_ErrorAndPanicHandling(t *testing.T) {
 		var gotMsg string
 		var gotErr error
 		var out bytes.Buffer
-		err := p.SanitizeInspect(&out, strings.NewReader(`<b>hi</b>`), func(msg string, e error) {
-			gotMsg = msg
-			gotErr = e
+		err := p.SanitizeInspect(&out, strings.NewReader(`<b>hi</b>`), &sanitize.Inspector{
+			OnError: func(msg string, e error) {
+				gotMsg = msg
+				gotErr = e
+			},
 		})
 		tst.No(err, t)
 		tst.Is("", out.String(), t)

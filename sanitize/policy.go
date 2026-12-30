@@ -82,6 +82,14 @@ type CloneableURIs interface {
 	CloneURIs() URIs
 }
 
+// ExplainingURIs is an optional interface that a [URIs] implementation may
+// implement to provide human-readable rejection details when
+// [Inspector.OnEvent] is set. It is never called when OnEvent is nil.
+type ExplainingURIs interface {
+	URIs
+	ExplainURI(tag TagName, attr AttributeName, val string) (applies bool, ok bool, reason string)
+}
+
 func cloneURIs(u URIs) URIs {
 	if u == nil {
 		return nil
@@ -309,7 +317,7 @@ var nopErrSink = func(string, error) {}
 //
 // Errors are only returned if I/O fails. Sanitization never generates errors.
 func (p *Policy) Sanitize(dst io.Writer, src io.Reader) error {
-	return p.SanitizeInspect(dst, src, nopErrSink)
+	return p.SanitizeInspect(dst, src, nil)
 }
 
 type errReader struct {
@@ -325,11 +333,16 @@ func (e *errReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// SanitizeInspect is like Sanitize, but allows to pass an inspect function that
-// collects potential sanitizer errors when they happen.
-func (p *Policy) SanitizeInspect(dst io.Writer, src io.Reader, errSink func(msg string, err error)) error {
-	if errSink == nil {
-		errSink = nopErrSink
+// SanitizeInspect is like Sanitize, but accepts an optional [Inspector] to
+// observe errors and keep/drop/modify decisions during sanitization.
+func (p *Policy) SanitizeInspect(dst io.Writer, src io.Reader, insp *Inspector) error {
+	errSink := nopErrSink
+	var onEvent func(Event)
+	if insp != nil {
+		if insp.OnError != nil {
+			errSink = insp.OnError
+		}
+		onEvent = insp.OnEvent
 	}
 	if p == nil {
 		errSink("sanitize", errors.New("nil policy"))
@@ -342,7 +355,7 @@ func (p *Policy) SanitizeInspect(dst io.Writer, src io.Reader, errSink func(msg 
 		return nil
 	}
 	var buf bytes.Buffer
-	ok, ioErr := p.sanitizeToBuffer(&buf, src, errSink)
+	ok, ioErr := p.sanitizeToBuffer(&buf, src, errSink, onEvent)
 	if ioErr != nil {
 		return ioErr
 	}
@@ -353,7 +366,7 @@ func (p *Policy) SanitizeInspect(dst io.Writer, src io.Reader, errSink func(msg 
 	return err
 }
 
-func (p *Policy) sanitizeToBuffer(buf *bytes.Buffer, src io.Reader, errSink func(msg string, err error)) (ok bool, ioErr error) {
+func (p *Policy) sanitizeToBuffer(buf *bytes.Buffer, src io.Reader, errSink func(msg string, err error), onEvent func(Event)) (ok bool, ioErr error) {
 	defer func() {
 		if r := recover(); r != nil {
 			errSink("panic in sanitize", fmt.Errorf("recovered panic: %v", r))
@@ -370,7 +383,7 @@ func (p *Policy) sanitizeToBuffer(buf *bytes.Buffer, src io.Reader, errSink func
 		}
 		return false, nil
 	}
-	if err := p.sanitizeDOM(fr); err != nil {
+	if err := p.sanitizeDOM(fr, onEvent); err != nil {
 		errSink("sanitize", err)
 		return false, nil
 	}
@@ -413,10 +426,11 @@ func isLiteralChildTag(tag string) bool {
 	}
 }
 
-func (p *Policy) sanitizeDOM(fr *fragment) error {
+func (p *Policy) sanitizeDOM(fr *fragment, onEvent func(Event)) error {
 	var remove []*html.Node
 	uris := p.uris
-	if uris == nil {
+	usingDefaultURIs := uris == nil
+	if usingDefaultURIs {
 		uris = defaultURIPolicy
 	}
 	maxDepth := p.maxDepth
@@ -443,6 +457,13 @@ func (p *Policy) sanitizeDOM(fr *fragment) error {
 			if cur.depth > maxDepth {
 				return errMaxDepthExceeded
 			}
+			if onEvent != nil {
+				onEvent(Event{
+					Action: ActionDropped,
+					Reason: ReasonNonElementNode,
+					Tag:    nodeTypeName(n.Type),
+				})
+			}
 			// Remove everything else, including comments.
 			remove = append(remove, n)
 			for c := n.LastChild; c != nil; c = c.PrevSibling {
@@ -457,10 +478,30 @@ func (p *Policy) sanitizeDOM(fr *fragment) error {
 		}
 		tagName := n.Data
 		if replace, ok := p.remove[tagName]; ok {
+			if onEvent != nil {
+				detail := ""
+				if replace != "" {
+					detail = fmt.Sprintf("replaced with %q", replace)
+				}
+				onEvent(Event{
+					Action: ActionRemoved,
+					Reason: ReasonInRemoveList,
+					Tag:    tagName,
+					Detail: detail,
+				})
+			}
 			replaceWithText(n, replace)
 			continue
 		}
 		if n.Namespace != "" {
+			if onEvent != nil {
+				onEvent(Event{
+					Action: ActionRemoved,
+					Reason: ReasonForeignNamespace,
+					Tag:    tagName,
+					Detail: "namespace=" + n.Namespace,
+				})
+			}
 			// Drop foreign-content subtrees (e.g. SVG, MathML) completely so
 			// foreign elements are never matched against HTML allowlists or
 			// promoted into the HTML namespace.
@@ -468,6 +509,13 @@ func (p *Policy) sanitizeDOM(fr *fragment) error {
 			continue
 		}
 		if tagName == "plaintext" {
+			if onEvent != nil {
+				onEvent(Event{
+					Action: ActionUnwrapped,
+					Reason: ReasonPlaintextUnwrapped,
+					Tag:    tagName,
+				})
+			}
 			// html.Render never emits a closing tag for <plaintext>, which would
 			// swallow the remainder of the host document. Always unwrap it so its
 			// text content is HTML-escaped.
@@ -480,6 +528,13 @@ func (p *Policy) sanitizeDOM(fr *fragment) error {
 
 		allowAttrs, allowedTag := p.allow[tagName]
 		if !allowedTag {
+			if onEvent != nil {
+				onEvent(Event{
+					Action: ActionUnwrapped,
+					Reason: ReasonTagNotAllowed,
+					Tag:    tagName,
+				})
+			}
 			remove = append(remove, n)
 			for c := n.LastChild; c != nil; c = c.PrevSibling {
 				stack = append(stack, depthNode{node: c, depth: cur.depth + 1})
@@ -487,20 +542,41 @@ func (p *Policy) sanitizeDOM(fr *fragment) error {
 			continue
 		}
 		mustAttrs, mustTag := p.must[tagName]
-		p.dedupeAttributes(n)
-		p.applyModifiers(globModif, tagName, n)
-		if p.style != nil {
-			sanitizeStyleAttr(tagName, &n.Attr, p.style)
+		p.dedupeAttributes(n, tagName, onEvent)
+		var preModAttrs []html.Attribute
+		if onEvent != nil {
+			preModAttrs = slices.Clone(n.Attr)
 		}
-		p.filterAttributes(n, uris, tagName, globAllow, allowAttrs, mustAttrs)
-		if mustTag && !p.checkMust(mustAttrs, n) {
+		p.applyModifiers(globModif, tagName, n)
+		if onEvent != nil {
+			emitModifierDiff(tagName, preModAttrs, n.Attr, onEvent)
+		}
+		if p.style != nil {
+			sanitizeStyleAttr(tagName, &n.Attr, p.style, onEvent)
+		}
+		p.filterAttributes(n, uris, usingDefaultURIs, tagName, globAllow, allowAttrs, mustAttrs, onEvent)
+		if mustTag && !p.checkMust(mustAttrs, n, tagName, onEvent) {
 			remove = append(remove, n)
 			for c := n.LastChild; c != nil; c = c.PrevSibling {
 				stack = append(stack, depthNode{node: c, depth: cur.depth + 1})
 			}
 			continue
 		}
+		if onEvent != nil {
+			onEvent(Event{
+				Action: ActionKept,
+				Reason: ReasonAllowed,
+				Tag:    tagName,
+			})
+		}
 		if isLiteralChildTag(tagName) {
+			if onEvent != nil && n.FirstChild != nil {
+				onEvent(Event{
+					Action: ActionStrippedChildren,
+					Reason: ReasonLiteralChildTag,
+					Tag:    tagName,
+				})
+			}
 			// html.Render writes TextNode children of these elements literally
 			// without escaping; strip all children so raw markup/scripts/styles
 			// cannot survive unescaped.
@@ -521,7 +597,7 @@ func (p *Policy) sanitizeDOM(fr *fragment) error {
 
 var mustAttrPool = mpool.New[AttributeName, AttributeFilter]()
 
-func (*Policy) checkMust(mustAttrs Attributes, n *html.Node) (keep bool) {
+func (*Policy) checkMust(mustAttrs Attributes, n *html.Node, tagName TagName, onEvent func(Event)) (keep bool) {
 	mustAttrs, release := mustAttrPool.Clone(mustAttrs)
 	defer release()
 	for _, attr := range n.Attr {
@@ -536,7 +612,24 @@ func (*Policy) checkMust(mustAttrs Attributes, n *html.Node) (keep bool) {
 		}
 		break
 	}
-	return len(mustAttrs) == 0 // All checks passed
+	if len(mustAttrs) == 0 {
+		return true
+	}
+	if onEvent != nil {
+		missing := make([]string, 0, len(mustAttrs))
+		for k := range mustAttrs {
+			missing = append(missing, k)
+		}
+		slices.Sort(missing)
+		onEvent(Event{
+			Action: ActionUnwrapped,
+			Reason: ReasonMissingMustAttr,
+			Tag:    tagName,
+			Attr:   missing[0],
+			Detail: "missing: " + strings.Join(missing, ", "),
+		})
+	}
+	return false
 }
 
 func (p *Policy) applyModifiers(globModif []AttributeModifier, tagName string, n *html.Node) {
@@ -563,7 +656,7 @@ var seenPool = mpool.New[string, struct{}]()
 // occurrence of each attribute key (matching HTML5 parsing semantics).
 // It runs before modifiers so modifiers cannot be bypassed by duplicate
 // attributes.
-func (p *Policy) dedupeAttributes(n *html.Node) {
+func (p *Policy) dedupeAttributes(n *html.Node, tagName TagName, onEvent func(Event)) {
 	if len(n.Attr) <= 1 {
 		return
 	}
@@ -572,6 +665,15 @@ func (p *Policy) dedupeAttributes(n *html.Node) {
 	filterAttributes(n, func(_ *html.Node, attr html.Attribute) (keep bool) {
 		key := getKey(attr)
 		if _, ok := seen[key]; ok {
+			if onEvent != nil {
+				onEvent(Event{
+					Action: ActionDropped,
+					Reason: ReasonDuplicateAttr,
+					Tag:    tagName,
+					Attr:   key,
+					Value:  attr.Val,
+				})
+			}
 			return false
 		}
 		seen[key] = struct{}{}
@@ -579,17 +681,46 @@ func (p *Policy) dedupeAttributes(n *html.Node) {
 	})
 }
 
-func (p *Policy) filterAttributes(n *html.Node, uris URIs, tagName string, globAllow, allowAttrs, mustAttrs Attributes) {
+func (p *Policy) filterAttributes(n *html.Node, uris URIs, usingDefaultURIs bool, tagName string, globAllow, allowAttrs, mustAttrs Attributes, onEvent func(Event)) {
 	seen, release := seenPool.Get()
 	defer release()
 	filterAttributes(n, func(_ *html.Node, attr html.Attribute) (keep bool) {
 		key := getKey(attr)
 		if _, ok := seen[key]; ok {
+			if onEvent != nil {
+				onEvent(Event{
+					Action: ActionDropped,
+					Reason: ReasonDuplicateAttr,
+					Tag:    tagName,
+					Attr:   key,
+					Value:  attr.Val,
+				})
+			}
 			return false // duplicate attribute
 		}
 		seen[key] = struct{}{}
 
 		if v, applies := uris.Validator(tagName, key); applies && (v == nil || !v(attr.Val)) {
+			if onEvent != nil {
+				reason := ReasonURIRejected
+				detail := ""
+				if usingDefaultURIs {
+					reason = ReasonDefaultURIPolicy
+					detail = "PolicyBuilder.URIs is nil; set URIs to policies.NewURIs() to allow safe URLs"
+				} else if v == nil {
+					detail = "URIs.Validator returned nil filter"
+				} else if eu, ok := uris.(ExplainingURIs); ok {
+					_, _, detail = eu.ExplainURI(tagName, key, attr.Val)
+				}
+				onEvent(Event{
+					Action: ActionDropped,
+					Reason: reason,
+					Tag:    tagName,
+					Attr:   key,
+					Value:  attr.Val,
+					Detail: detail,
+				})
+			}
 			return false
 		}
 
@@ -597,18 +728,91 @@ func (p *Policy) filterAttributes(n *html.Node, uris URIs, tagName string, globA
 		mFlt, inMust := mustAttrs[key]
 		if inAllow || inMust {
 			if inAllow && (aFlt == nil || !aFlt(attr.Val)) {
+				if onEvent != nil {
+					onEvent(Event{
+						Action: ActionDropped,
+						Reason: ReasonAttrFilterRejected,
+						Tag:    tagName,
+						Attr:   key,
+						Value:  attr.Val,
+						Detail: "rejected by Allow filter",
+					})
+				}
 				return false
 			}
 			if inMust && (mFlt == nil || !mFlt(attr.Val)) {
+				if onEvent != nil {
+					onEvent(Event{
+						Action: ActionDropped,
+						Reason: ReasonAttrFilterRejected,
+						Tag:    tagName,
+						Attr:   key,
+						Value:  attr.Val,
+						Detail: "rejected by Must filter",
+					})
+				}
 				return false
+			}
+			if onEvent != nil {
+				reason := ReasonAllowedByTag
+				if !inAllow {
+					reason = ReasonAllowedByMust
+				}
+				onEvent(Event{
+					Action: ActionKept,
+					Reason: reason,
+					Tag:    tagName,
+					Attr:   key,
+					Value:  attr.Val,
+				})
 			}
 			return true
 		}
 		if gFlt, inGlob := globAllow[key]; inGlob {
-			return gFlt != nil && gFlt(attr.Val)
+			if gFlt != nil && gFlt(attr.Val) {
+				if onEvent != nil {
+					onEvent(Event{
+						Action: ActionKept,
+						Reason: ReasonAllowedByAllTags,
+						Tag:    tagName,
+						Attr:   key,
+						Value:  attr.Val,
+					})
+				}
+				return true
+			}
+			if onEvent != nil {
+				onEvent(Event{
+					Action: ActionDropped,
+					Reason: ReasonAttrFilterRejected,
+					Tag:    tagName,
+					Attr:   key,
+					Value:  attr.Val,
+					Detail: "rejected by AllTags filter",
+				})
+			}
+			return false
 		}
 		if p.style != nil && attr.Namespace == "" && attr.Key == "style" {
+			if onEvent != nil {
+				onEvent(Event{
+					Action: ActionKept,
+					Reason: ReasonAllowedByStyle,
+					Tag:    tagName,
+					Attr:   key,
+					Value:  attr.Val,
+				})
+			}
 			return true
+		}
+		if onEvent != nil {
+			onEvent(Event{
+				Action: ActionDropped,
+				Reason: ReasonAttrNotAllowed,
+				Tag:    tagName,
+				Attr:   key,
+				Value:  attr.Val,
+			})
 		}
 		return false
 	})

@@ -2,6 +2,7 @@ package policies
 
 import (
 	"encoding/base64"
+	"fmt"
 	"maps"
 	"math"
 	"net/url"
@@ -27,7 +28,10 @@ type URIs struct {
 	// TODO src rewriters
 }
 
-var _ sanitize.CloneableURIs = (*URIs)(nil)
+var (
+	_ sanitize.CloneableURIs  = (*URIs)(nil)
+	_ sanitize.ExplainingURIs = (*URIs)(nil)
+)
 
 // NewURIs returns a new URI policy.
 func NewURIs() *URIs {
@@ -84,6 +88,201 @@ func (u *URIs) Validator(tag sanitize.TagName, attr sanitize.AttributeName) (val
 	}
 	// Should not happen
 	return func(string) bool { return false }, true
+}
+
+// ExplainURI implements [sanitize.ExplainingURIs], returning a human-readable
+// explanation when a URI or srcset attribute is rejected. It is only called
+// when [sanitize.Inspector.OnEvent] is enabled.
+func (u *URIs) ExplainURI(tag sanitize.TagName, attr sanitize.AttributeName, raw string) (applies bool, ok bool, reason string) {
+	if attr == "xml:base" {
+		return true, false, "xml:base attribute is always blocked"
+	}
+	if attr == "xlink:href" {
+		valid, msg := u.explainForType(raw, uriExternal)
+		return true, valid, msg
+	}
+	v, exists := uriTypes[tag][attr]
+	if !exists {
+		return false, true, ""
+	}
+	if u == nil {
+		return true, false, "nil URIs policy"
+	}
+	switch v {
+	case uriBlocked:
+		return true, false, fmt.Sprintf("%s.%s attribute is always blocked", tag, attr)
+	case uriExternal, uriResource, uriImageResource:
+		valid, msg := u.explainForType(raw, v)
+		return true, valid, msg
+	case uriResourceSet:
+		valid, msg := u.explainSet(raw)
+		return true, valid, msg
+	}
+	return true, false, "unsupported URI attribute type"
+}
+
+func (u *URIs) explainForType(rawurl string, kind uriType) (bool, string) {
+	if u == nil {
+		return false, "nil URIs policy"
+	}
+	if rawurl == "" {
+		return false, "empty URL"
+	}
+	if containsWhiteSpace(rawurl) {
+		if !strings.HasPrefix(rawurl, `data:`) {
+			return false, "whitespace not allowed in URL"
+		}
+		if rawurl != strings.TrimSpace(rawurl) {
+			return false, "leading or trailing whitespace not allowed"
+		}
+		rawurl = stripNewLines(rawurl)
+	}
+	pu, err := url.Parse(rawurl)
+	if err != nil {
+		return false, "invalid URL syntax: " + err.Error()
+	}
+	if pu.String() != rawurl {
+		return false, "URL is not in canonical form (contains unescaped characters or non-lowercase scheme)"
+	}
+	if pu.Scheme == "" {
+		if pu.Host != "" || strings.HasPrefix(rawurl, "//") {
+			return false, "protocol-relative URLs are not allowed"
+		}
+		if u.BlockRelative {
+			return false, "relative URLs are blocked by policy"
+		}
+		return true, ""
+	}
+	switch pu.Scheme {
+	case "http", "https":
+		if pu.Opaque != "" {
+			return false, fmt.Sprintf("%s URL must include authority (//host)", pu.Scheme)
+		}
+		if pu.Hostname() == "" {
+			return false, fmt.Sprintf("%s URL is missing hostname", pu.Scheme)
+		}
+		if pu.User != nil {
+			return false, "userinfo credentials are not allowed in URL"
+		}
+	case "data":
+		if kind != uriImageResource && kind != uriResourceSet {
+			return false, "data: URIs are only allowed on image attributes"
+		}
+	case "mailto":
+		if kind != uriExternal {
+			return false, "mailto: URIs are only allowed on external navigational attributes"
+		}
+	}
+	check, ok := u.AllowSchemes[pu.Scheme]
+	if !ok {
+		return false, fmt.Sprintf("scheme %q is not allowed", pu.Scheme)
+	}
+	if check == nil {
+		return true, ""
+	}
+	if !check(pu) {
+		if pu.Scheme == "data" {
+			return false, explainDataURI(pu)
+		}
+		return false, fmt.Sprintf("rejected by %q scheme validator", pu.Scheme)
+	}
+	return true, ""
+}
+
+func explainDataURI(u *url.URL) string {
+	if u.RawQuery != "" || u.Fragment != "" {
+		return "query and fragment components are not allowed in data: URIs"
+	}
+	meta, payload, ok := strings.Cut(u.Opaque, ",")
+	if !ok {
+		return "data: URI missing comma separator"
+	}
+	switch meta {
+	case "image/gif;base64", "image/jpeg;base64", "image/png;base64", "image/webp;base64":
+	default:
+		return fmt.Sprintf("unsupported data: URI media type %q", meta)
+	}
+	var sb strings.Builder
+	sb.Grow(len(payload))
+	for i := 0; i < len(payload); i++ {
+		if !isASCIIWhitespace(payload[i]) {
+			sb.WriteByte(payload[i])
+		}
+	}
+	cleaned := sb.String()
+	if cleaned == "" {
+		return "empty data: URI payload"
+	}
+	if _, err := base64.StdEncoding.DecodeString(cleaned); err != nil {
+		return "invalid base64 data: URI payload"
+	}
+	return "rejected by data: URI validator"
+}
+
+func (u *URIs) explainSet(attrVal string) (bool, string) {
+	if u == nil {
+		return false, "nil URIs policy"
+	}
+	s := attrVal
+	count := 0
+	for {
+		s = trimASCIIWhitespaceLeft(s)
+		if s == "" {
+			if count == 0 {
+				return false, "empty srcset"
+			}
+			return true, ""
+		}
+		if s[0] == ',' {
+			return false, "stray leading or consecutive comma in srcset"
+		}
+		end := indexASCIIWhitespace(s)
+		var urlPart string
+		if end < 0 {
+			urlPart = s
+			s = ""
+		} else {
+			urlPart = s[:end]
+			s = s[end:]
+		}
+		if strings.HasSuffix(urlPart, ",") {
+			urlPart = strings.TrimSuffix(urlPart, ",")
+			if urlPart == "" || strings.HasSuffix(urlPart, ",") {
+				return false, "empty candidate or consecutive commas in srcset"
+			}
+			if ok, reason := u.explainForType(urlPart, uriResourceSet); !ok {
+				return false, fmt.Sprintf("srcset candidate %q: %s", urlPart, reason)
+			}
+			count++
+			if trimASCIIWhitespaceLeft(s) == "" {
+				return false, "trailing comma with no candidate in srcset"
+			}
+			continue
+		}
+		if ok, reason := u.explainForType(urlPart, uriResourceSet); !ok {
+			return false, fmt.Sprintf("srcset candidate %q: %s", urlPart, reason)
+		}
+		count++
+		s = trimASCIIWhitespaceLeft(s)
+		if s == "" {
+			return true, ""
+		}
+		commaIdx := strings.IndexByte(s, ',')
+		var desc string
+		if commaIdx < 0 {
+			desc = trimASCIIWhitespace(s)
+			s = ""
+		} else {
+			desc = trimASCIIWhitespace(s[:commaIdx])
+			s = s[commaIdx+1:]
+			if trimASCIIWhitespaceLeft(s) == "" {
+				return false, "trailing comma with no candidate in srcset"
+			}
+		}
+		if desc != "" && !matchWidthOrDensityDescriptor(desc) {
+			return false, fmt.Sprintf("invalid srcset descriptor %q", desc)
+		}
+	}
 }
 
 func (u *URIs) valid(rawurl string) bool {

@@ -199,8 +199,10 @@ func sanitizeChecked(t *testing.T, p *sanitize.Policy, in string) string {
 	t.Helper()
 	var sb strings.Builder
 	var inspectErr error
-	err := p.SanitizeInspect(&sb, strings.NewReader(in), func(msg string, e error) {
-		inspectErr = fmt.Errorf("%s: %w", msg, e)
+	err := p.SanitizeInspect(&sb, strings.NewReader(in), &sanitize.Inspector{
+		OnError: func(msg string, e error) {
+			inspectErr = fmt.Errorf("%s: %w", msg, e)
+		},
 	})
 	if err != nil {
 		t.Fatalf("unexpected I/O error for input %q: %v", in, err)
