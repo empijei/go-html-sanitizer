@@ -50,24 +50,19 @@ func StyleAttribute(sf StyleFilter) AttributeModifier {
 
 func sanitizeStyleAttr(tag TagName, attrs *[]html.Attribute, sf StyleFilter) {
 	pos := -1
-	for i, a := range *attrs {
-		if a.Namespace != "" || a.Key != "style" {
-			continue
+	out := (*attrs)[:0]
+	for _, a := range *attrs {
+		if a.Namespace == "" && a.Key == "style" {
+			if pos != -1 {
+				continue // drop duplicate style attributes (keeping only the first)
+			}
+			pos = len(out)
 		}
-		pos = i
-		break
+		out = append(out, a)
 	}
+	*attrs = out
 	if pos == -1 {
 		return
-	}
-
-	// Drop any duplicate style attributes (keeping only the first)
-	// in case this modifier is invoked directly before deduplication.
-	if pos+1 < len(*attrs) {
-		rest := slices.DeleteFunc((*attrs)[pos+1:], func(a html.Attribute) bool {
-			return a.Namespace == "" && a.Key == "style"
-		})
-		*attrs = (*attrs)[:pos+1+len(rest)]
 	}
 
 	if sf == nil {
@@ -107,6 +102,7 @@ func isUnsafeStyleToken(tok StyleToken) bool {
 		"image(",
 		"src(",
 		"attr(",
+		"element(", // also blocks -moz-element(
 		"expression(",
 		"javascript:",
 		"vbscript:",

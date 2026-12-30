@@ -205,6 +205,28 @@ func TestFloatBetween(t *testing.T) {
 	check(t, m, "0", false)
 }
 
+func TestNonNegativeFloat(t *testing.T) {
+	tst.Go(t)
+	m := match.NonNegativeFloat()
+	check(t, m, "0", true)
+	check(t, m, "1", true)
+	check(t, m, "1.5", true)
+	check(t, m, "1.2e-10", true)
+	check(t, m, "+1.2", false)
+	check(t, m, "-1.2", false)
+	check(t, m, "", false)
+	check(t, m, "Ⅻ", false)
+
+	mb := match.NonNegativeFloatBetween(math.SmallestNonzeroFloat64, 100)
+	check(t, mb, "0.5", true)
+	check(t, mb, "100", true)
+	check(t, mb, "0", false)
+	check(t, mb, "0.0", false)
+	check(t, mb, "+1", false)
+	check(t, mb, "-1", false)
+	check(t, mb, "100.1", false)
+}
+
 func TestRunesNot(t *testing.T) {
 	tst.Go(t)
 	m := match.RunesNot('a', 'é')

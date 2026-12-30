@@ -294,6 +294,41 @@ func TestUGCHighRegressions(t *testing.T) {
 		// mailto: links must not get target="_blank".
 		tst.Is(`<a href="mailto:user@example.com" rel="nofollow noreferrer ugc custom-rel">mail</a>`,
 			p.SanitizeString(`<a href="mailto:user@example.com">mail</a>`), t)
+
+		// Space-separated and blank vals must be tokenized and deduplicated cleanly.
+		pSpace := &sanitize.Policy{
+			Allow: sanitize.Filter{"a": {"href": nil}},
+			URIs:  policies.NewURIs(),
+		}
+		policies.AddAttributeRel(pSpace, "nofollow  custom-tok", "  ", "NOFOLLOW")
+		tst.Is(`<a href="https://example.com" rel="nofollow custom-tok">x</a>`,
+			pSpace.SanitizeString(`<a href="https://example.com" rel="nofollow">x</a>`), t)
+
+		// Blank-only vals fall back to default rel tokens.
+		pBlank := &sanitize.Policy{
+			Allow: sanitize.Filter{"a": {"href": nil}},
+			URIs:  policies.NewURIs(),
+		}
+		policies.AddAttributeRel(pBlank, "", "   ")
+		tst.Is(`<a href="https://example.com" rel="nofollow noreferrer ugc">x</a>`,
+			pBlank.SanitizeString(`<a href="https://example.com">x</a>`), t)
+
+		// Cloned policy must not read or race with original policy's maps during Sanitize.
+		base := policies.UserGeneratedContent()
+		clone := base.Clone()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for range 100 {
+				base.Allow["a"]["rel"] = nil
+				delete(base.Allow["a"], "rel")
+			}
+		}()
+		for range 100 {
+			got := clone.SanitizeString(`<a href="https://example.com" rel="external opener">x</a>`)
+			tst.Is(`<a href="https://example.com" rel="external nofollow noreferrer ugc" target="_blank">x</a>`, got, t)
+		}
+		<-done
 	})
 
 	t.Run("PrefixIDs covers all DOM-clobbering name tags and underscore prefixes", func(t *testing.T) {

@@ -16,6 +16,9 @@ func TestMatchWXDescriptor(t *testing.T) {
 	tst.Is(false, matchWidthOrDensityDescriptor("10.2w"), t)
 	tst.Is(false, matchWidthOrDensityDescriptor("-10.2x"), t)
 	tst.Is(false, matchWidthOrDensityDescriptor("-1w"), t)
+	tst.Is(false, matchWidthOrDensityDescriptor("+1w"), t)
+	tst.Is(false, matchWidthOrDensityDescriptor("+1x"), t)
+	tst.Is(false, matchWidthOrDensityDescriptor("0x"), t)
 	tst.Is(false, matchWidthOrDensityDescriptor("10r"), t)
 }
 
@@ -69,6 +72,7 @@ func TestURIsValid(t *testing.T) {
 	tst.Is(false, u.valid("https:"), t)
 	tst.Is(false, u.valid("https://"), t)
 	tst.Is(false, u.valid("https:///"), t)
+	tst.Is(false, u.valid("https://:443"), t)
 	tst.Is(false, u.valid("https:evil.com"), t)
 	tst.Is(false, u.valid("https://trusted.example@evil.example/"), t)
 	tst.Is(false, u.valid("https://user:pass@example.com/"), t)
@@ -120,6 +124,9 @@ func TestURIsValidSet(t *testing.T) {
 	tst.Is(false, u.validSet(",https://example.com/a.png"), t)
 	tst.Is(false, u.validSet("https://example.com/a.png,"), t)
 	tst.Is(false, u.validSet("https://example.com/a.png 0w"), t)
+	tst.Is(false, u.validSet("https://example.com/a.png 0x"), t)
+	tst.Is(false, u.validSet("https://example.com/a.png +1w"), t)
+	tst.Is(false, u.validSet("https://example.com/a.png 1x\u00a0, https://example.com/b.png"), t)
 	tst.Is(false, u.validSet("https://example.com/a.png 1x, javascript:void(0) 2x"), t)
 	tst.Is(false, u.validSet("//example.com/a.png 1x"), t)
 }

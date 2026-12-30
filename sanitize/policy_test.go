@@ -372,6 +372,13 @@ func TestPolicy_Sanitize(t *testing.T) {
 
 		sanitize.SetAttribute(&attrs, "xlink:href", "https://example.com")
 		tst.Is(html.Attribute{Namespace: "xlink", Key: "href", Val: "https://example.com"}, attrs[len(attrs)-1], t)
+
+		// Must also replace HTML-namespace attributes whose Key contains ":" (as parsed by x/net/html).
+		htmlAttrs := []html.Attribute{
+			{Namespace: "", Key: "xlink:href", Val: "evil"},
+		}
+		sanitize.SetAttribute(&htmlAttrs, "xlink:href", "https://safe.example")
+		tst.Is([]html.Attribute{{Namespace: "", Key: "xlink:href", Val: "https://safe.example"}}, htmlAttrs, t)
 	})
 
 	t.Run("explicit Remove replacement works for foreign root tags", func(t *testing.T) {
@@ -518,4 +525,24 @@ func TestPolicy_ErrorAndPanicHandling(t *testing.T) {
 		got := p.SanitizeString(`<iframe src="https://example.com" srcdoc="<b>x</b>"></iframe><meta content="0;url=javascript:alert(1)"><portal src="https://example.com"></portal><img dynsrc="javascript:alert(1)" lowsrc="https://example.com/a.png"><embed code="x" pluginspage="https://example.com"><param value="https://example.com"><div xml:base="https://evil.com">ok</div>`)
 		tst.Is(`<iframe></iframe><meta/><portal></portal><img/><embed/><param/><div>ok</div>`, got, t)
 	})
+
+	t.Run("custom URIs returning nil validator fails closed on attribute without panic", func(t *testing.T) {
+		p := &sanitize.Policy{
+			Allow: sanitize.Filter{
+				"a": {"href": nil, "title": nil},
+			},
+			URIs: nilValidatorURIs{},
+		}
+		got := p.SanitizeString(`<a href="https://example.com" title="ok">link</a>`)
+		tst.Is(`<a title="ok">link</a>`, got, t)
+	})
+}
+
+type nilValidatorURIs struct{}
+
+func (nilValidatorURIs) Validator(tag sanitize.TagName, attr sanitize.AttributeName) (sanitize.AttributeFilter, bool) {
+	if tag == "a" && attr == "href" {
+		return nil, true
+	}
+	return nil, false
 }

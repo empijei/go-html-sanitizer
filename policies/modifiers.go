@@ -200,29 +200,82 @@ func AddAttributeTarget(p *sanitize.Policy) {
 
 var defaultRels = []string{"nofollow", "noreferrer", "ugc"}
 
+// parseRelTokens splits vals on whitespace and returns deduplicated tokens
+// (preserving first-seen casing) alongside their lowercased lookup set.
+func parseRelTokens(vals []string) ([]string, map[string]struct{}) {
+	tokens := make([]string, 0, len(vals))
+	seen := make(map[string]struct{}, len(vals))
+	for _, raw := range vals {
+		for tok := range strings.FieldsSeq(raw) {
+			low := strings.ToLower(tok)
+			if _, dup := seen[low]; dup {
+				continue
+			}
+			seen[low] = struct{}{}
+			tokens = append(tokens, tok)
+		}
+	}
+	return tokens, seen
+}
+
 // AddAttributeRel adds the rel attribute to tags that support it.
-// Passing no arguments adds a safe set of defaults.
+// Passing no arguments (or only whitespace) adds a safe set of defaults.
 //
-// Call AddAttributeRel after enabling the relevant tags ("a", "area", "base",
-// "link") in p.Allow so that "rel" is automatically allowed on those tags.
+// Call AddAttributeRel after enabling and configuring "rel" filters on the
+// relevant tags ("a", "area", "base", "link") in p.Allow: AddAttributeRel
+// updates and snapshots those filters so the policy can be cloned and used
+// concurrently without sharing mutable state.
 func AddAttributeRel(p *sanitize.Policy, vals ...string) {
 	if p == nil {
 		return
 	}
-	if len(vals) == 0 {
-		vals = defaultRels
-	}
-	reqVals := make([]string, 0, len(vals))
-	reqSet := make(map[string]struct{}, len(vals))
-	for _, v := range vals {
-		low := strings.ToLower(v)
-		if _, dup := reqSet[low]; dup {
-			continue
-		}
-		reqSet[low] = struct{}{}
-		reqVals = append(reqVals, v)
+	reqVals, reqSet := parseRelTokens(vals)
+	if len(reqVals) == 0 {
+		reqVals, reqSet = parseRelTokens(defaultRels)
 	}
 	prebuilt := strings.Join(reqVals, " ")
+
+	relTags := []sanitize.TagName{"a", "area", "base", "link"}
+
+	relTokenFilter := func(base sanitize.AttributeFilter) sanitize.AttributeFilter {
+		return func(val string) bool {
+			if base != nil && base(val) {
+				return true
+			}
+			count := 0
+			for tok := range strings.FieldsSeq(val) {
+				count++
+				if _, ok := reqSet[strings.ToLower(tok)]; ok {
+					continue
+				}
+				if base == nil || !base(tok) {
+					return false
+				}
+			}
+			return count > 0
+		}
+	}
+
+	relFlt := attr.Rel
+	if !relFlt(prebuilt) {
+		relFlt = relTokenFilter(attr.Rel)
+	}
+	for _, tag := range relTags {
+		if allowMap, inAllow := p.Allow[tag]; inAllow {
+			if match, ok := allowMap["rel"]; ok && match != nil && !match(prebuilt) {
+				allowMap["rel"] = relTokenFilter(match)
+				continue
+			}
+		}
+		ensureAttrAllowed(p, tag, "rel", relFlt, prebuilt)
+	}
+
+	// Snapshot the effective rel filter per tag so the modifier never reads
+	// mutable Policy maps during sanitization (safe across Policy.Clone).
+	tagFilters := make(map[sanitize.TagName]sanitize.AttributeFilter, len(relTags))
+	for _, tag := range relTags {
+		tagFilters[tag] = relAttrFilter(p, tag)
+	}
 
 	add := func(tag string, attrs *[]html.Attribute) {
 		var rel, href *html.Attribute
@@ -249,10 +302,10 @@ func AddAttributeRel(p *sanitize.Policy, vals ...string) {
 			return
 		}
 
-		// Filter user-supplied rel tokens against the policy's rel filter (if any)
+		// Filter user-supplied rel tokens against the tag's rel filter (if any)
 		// before appending required defaults, so invalid tokens or whitespace
 		// cannot cause filterAttributes to drop the entire rel attribute.
-		relFilter := relAttrFilter(p, tag)
+		relFilter := tagFilters[tag]
 
 		seen, release := relAddPool.Get()
 		defer release()
@@ -288,43 +341,12 @@ func AddAttributeRel(p *sanitize.Policy, vals ...string) {
 		}
 		sanitize.SetAttribute(attrs, "rel", rebuilt)
 	}
-	addRelMap := map[sanitize.TagName][]sanitize.AttributeModifier{
-		"a": {add}, "area": {add}, "base": {add}, "link": {add},
+
+	addRelMap := make(sanitize.Modifier, len(relTags))
+	for _, tag := range relTags {
+		addRelMap[tag] = []sanitize.AttributeModifier{add}
 	}
 	p.ModifyAttributes.Add(addRelMap)
-
-	relTokenFilter := func(base sanitize.AttributeFilter) sanitize.AttributeFilter {
-		return func(val string) bool {
-			if base != nil && base(val) {
-				return true
-			}
-			count := 0
-			for tok := range strings.FieldsSeq(val) {
-				count++
-				if _, ok := reqSet[strings.ToLower(tok)]; ok {
-					continue
-				}
-				if base == nil || !base(tok) {
-					return false
-				}
-			}
-			return count > 0
-		}
-	}
-
-	relFlt := attr.Rel
-	if !relFlt(prebuilt) {
-		relFlt = relTokenFilter(attr.Rel)
-	}
-	for tag := range addRelMap {
-		if allowMap, inAllow := p.Allow[tag]; inAllow {
-			if match, ok := allowMap["rel"]; ok && match != nil && !match(prebuilt) {
-				allowMap["rel"] = relTokenFilter(match)
-				continue
-			}
-		}
-		ensureAttrAllowed(p, tag, "rel", relFlt, prebuilt)
-	}
 }
 
 func relAttrFilter(p *sanitize.Policy, tag sanitize.TagName) sanitize.AttributeFilter {

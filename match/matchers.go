@@ -126,6 +126,17 @@ func Float() Step {
 	}
 }
 
+// NonNegativeFloat matches a valid non-negative floating point number without a leading sign.
+func NonNegativeFloat() Step { return nonNegativeFloat }
+
+func nonNegativeFloat(s string) (remainder string, ok bool) {
+	if len(s) == 0 || s[0] < '0' || s[0] > '9' {
+		return s, false
+	}
+	_, rem, ok := readFloat(s)
+	return rem, ok
+}
+
 // FloatBetween matches a valid Floating point number within the given values (included).
 func FloatBetween(from, to float64) Step {
 	return func(s string) (remainder string, ok bool) {
@@ -138,6 +149,20 @@ func FloatBetween(from, to float64) Step {
 			return rem, false
 		}
 		return rem, from <= val && val <= to
+	}
+}
+
+// NonNegativeFloatBetween is like [NonNegativeFloat], but only matches if the
+// number is between the two values, edges included.
+//
+// It does not allow a leading sign. Numbers that overflow are rejected.
+func NonNegativeFloatBetween(from, to float64) Step {
+	inRange := FloatBetween(from, to)
+	return func(s string) (rem string, ok bool) {
+		if len(s) == 0 || s[0] < '0' || s[0] > '9' {
+			return s, false
+		}
+		return inRange(s)
 	}
 }
 

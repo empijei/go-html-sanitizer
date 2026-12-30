@@ -190,7 +190,7 @@ func SetAttribute(attrs *[]html.Attribute, key AttributeName, val string) {
 	found := false
 	out := (*attrs)[:0]
 	for _, a := range *attrs {
-		if a.Namespace == ns && a.Key == local {
+		if getKey(a) == key {
 			if !found {
 				a.Val = val
 				out = append(out, a)
@@ -492,7 +492,7 @@ func (p *Policy) filterAttributes(n *html.Node, uris URIs, tagName string, globA
 		}
 		seen[key] = struct{}{}
 
-		if v, applies := uris.Validator(tagName, key); applies && !v(attr.Val) {
+		if v, applies := uris.Validator(tagName, key); applies && (v == nil || !v(attr.Val)) {
 			return false
 		}
 

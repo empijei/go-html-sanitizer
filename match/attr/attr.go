@@ -69,11 +69,7 @@ var (
 	// Shapes matches the "shape" attribute values: "default", "circle", "rect", "poly".
 	Shapes = match.WordsToLower("default", "circle", "rect", "poly").Matcher()
 	id     = match.RunesFunc(func(r rune) bool {
-		switch r {
-		case '"', '\'', '&', '<', '>':
-			return false
-		}
-		return !unicode.IsSpace(r)
+		return SafeRune(r) && !unicode.IsSpace(r)
 	})
 	// ID matches HTML "id" attribute values.
 	ID = id.Matcher()

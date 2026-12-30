@@ -105,7 +105,7 @@ func (u *URIs) validForType(rawurl string, kind uriType) bool {
 	//   - mailto: URIs are only allowed on external navigational attributes.
 	switch pu.Scheme {
 	case "http", "https":
-		if pu.Opaque != "" || pu.Host == "" || pu.User != nil {
+		if pu.Opaque != "" || pu.Hostname() == "" || pu.User != nil {
 			return false
 		}
 	case "data":
@@ -184,10 +184,10 @@ func (u *URIs) validSet(attrVal string) (keep bool) {
 		commaIdx := strings.IndexByte(s, ',')
 		var desc string
 		if commaIdx < 0 {
-			desc = strings.TrimSpace(s)
+			desc = trimASCIIWhitespace(s)
 			s = ""
 		} else {
-			desc = strings.TrimSpace(s[:commaIdx])
+			desc = trimASCIIWhitespace(s[:commaIdx])
 			s = s[commaIdx+1:]
 			// Trailing comma with no subsequent candidate is rejected.
 			if trimASCIIWhitespaceLeft(s) == "" {
@@ -212,6 +212,15 @@ func trimASCIIWhitespaceLeft(s string) string {
 	return s[i:]
 }
 
+func trimASCIIWhitespace(s string) string {
+	s = trimASCIIWhitespaceLeft(s)
+	j := len(s)
+	for j > 0 && isASCIIWhitespace(s[j-1]) {
+		j--
+	}
+	return s[:j]
+}
+
 func indexASCIIWhitespace(s string) int {
 	for i := 0; i < len(s); i++ {
 		if isASCIIWhitespace(s[i]) {
@@ -222,9 +231,9 @@ func indexASCIIWhitespace(s string) int {
 }
 
 var matchWidthOrDensityDescriptor = match.Or(
-	match.Combine(match.IntegerBetween(1, math.MaxInt64),
+	match.Combine(match.NonNegativeIntBetween(1, math.MaxInt64),
 		match.Exact("w")),
-	match.Combine(match.FloatBetween(0, math.MaxFloat64),
+	match.Combine(match.NonNegativeFloatBetween(math.SmallestNonzeroFloat64, math.MaxFloat64),
 		match.Exact("x")),
 ).Matcher()
 

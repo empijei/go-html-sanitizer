@@ -75,11 +75,14 @@ func TestMatch(t *testing.T) {
 		check(t, true, attr.ID, "main-content")
 		check(t, false, attr.ID, "main content")
 		check(t, false, attr.ID, "foo<bar")
+		check(t, false, attr.ID, "foo\x00bar")
+		check(t, false, attr.ID, "foo\u202ebar")
 	})
 	t.Run("usemap", func(t *testing.T) {
 		check(t, true, attr.UseMap, "#my-map")
 		check(t, false, attr.UseMap, "my-map")
 		check(t, false, attr.UseMap, "#my map")
+		check(t, false, attr.UseMap, "#my\u202emap")
 	})
 	t.Run("time-iso8601", func(t *testing.T) {
 		check(t, true, attr.TimeISO8601, "2023-10-27")

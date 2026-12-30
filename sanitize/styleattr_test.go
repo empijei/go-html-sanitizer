@@ -69,6 +69,8 @@ monospace`},
 		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="background: image-set(x)">x</span>`), t)
 		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="background: image(x)">x</span>`), t)
 		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="background: src('https://example.com/a')">x</span>`), t)
+		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="background: -moz-element(#secret)">x</span>`), t)
+		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="background: element(#secret)">x</span>`), t)
 		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="color: attr(data-secret)">x</span>`), t)
 		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="behavior: x">x</span>`), t)
 		tst.Is(`<span style="color: red">x</span>`, p.SanitizeString(`<span style="color: red">x</span>`), t)
