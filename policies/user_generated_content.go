@@ -1,7 +1,8 @@
-// Package policies contains pre-built policies, ready to use to safely sanitize user input.
+// Package policies contains pre-built policy builders, ready to customize and
+// build into safe HTML sanitizers.
 //
-// The simplest way to get started is to use the [UserGeneratedContent] policy and
-// modify it based on your needs.
+// The simplest way to get started is to build [UserGeneratedContent], or start
+// a custom policy from [Base].
 package policies
 
 import (
@@ -22,121 +23,132 @@ var (
 	blank   = match.Exact("_blank").Matcher()
 )
 
-// UserGeneratedContent returns a policy that can be used for user generated content.
-//
-// It allows basic phrasing and text styling elements, lists, links, images and tables.
-//
-// It sets a default URI policy, and applies modifiers to add extra privacy and security
-// attributes to links.
-func UserGeneratedContent() *sanitize.Policy {
-	p := &sanitize.Policy{
-		Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
-			"a": {
-				"href":   nil,
-				"rel":    attr.Rel,
-				"target": blank,
-			},
-			"abbr":    nil,
-			"acronym": nil,
-			"area": {
-				"alt":    attr.FreeText,
-				"coords": attr.Coords,
-				"href":   nil,
-				"rel":    attr.Rel,
-				"shape":  attr.Shapes,
-				"target": blank,
-			},
-			"article":    nil,
-			"aside":      nil,
-			"b":          nil,
-			"bdi":        {"dir": attr.Dir},
-			"bdo":        {"dir": attr.Dir},
-			"blockquote": {"cite": nil},
-			"br":         nil,
-			"cite":       nil,
-			"code":       nil,
-			"del": {
-				"cite":     nil,
-				"datetime": attr.TimeISO8601,
-			},
-			"details":    {"open": attr.Open},
-			"dfn":        nil,
-			"div":        nil,
-			"em":         nil,
-			"figcaption": nil,
-			"figure":     nil,
-			"h1":         nil,
-			"h2":         nil,
-			"h3":         nil,
-			"h4":         nil,
-			"h5":         nil,
-			"h6":         nil,
-			"hgroup":     nil,
-			"hr":         nil,
-			"i":          nil,
-			"ins": {
-				"cite":     nil,
-				"datetime": attr.TimeISO8601,
-			},
-			"map":  {"name": attr.Name},
-			"mark": nil,
-			"meter": {
-				"value":   double,
-				"min":     double,
-				"max":     double,
-				"low":     double,
-				"high":    double,
-				"optimum": double,
-			},
-			"p":   nil,
-			"pre": nil,
-			"progress": {
-				"value": double,
-				"max":   double,
-			},
-			"q":       {"cite": nil},
-			"rp":      nil,
-			"rt":      nil,
-			"ruby":    nil,
-			"s":       nil,
-			"samp":    nil,
-			"section": nil,
-			"small":   nil,
-			"span":    nil,
-			"strike":  nil,
-			"strong":  nil,
-			"sub":     nil,
-			"summary": nil,
-			"sup":     nil,
-			"time":    {"datetime": attr.TimeISO8601},
-			"tt":      nil,
-			"u":       nil,
-			"var":     nil,
-			"wbr":     nil,
-		},
-		Must: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
-			"a":          {"href": nil},
-			"blockquote": {"cite": nil},
-			"map":        {"name": attr.Name},
-			"q":          {"cite": nil},
-			"img":        {"src": nil},
-		},
+// Base returns a minimal [sanitize.PolicyBuilder] pre-configured with safe
+// defaults for custom policies: an empty tag allowlist, [NewURIs], and
+// [DefaultRemove] (discarding dangerous or non-visual subtrees such as <script>,
+// <style>, <template>, and foreign namespaces).
+func Base() *sanitize.PolicyBuilder {
+	return &sanitize.PolicyBuilder{
+		Allow:            sanitize.Filter{},
+		Must:             sanitize.Filter{},
 		URIs:             NewURIs(),
-		ModifyAttributes: map[sanitize.TagName][]sanitize.AttributeModifier{},
+		ModifyAttributes: sanitize.Modifier{},
 		Remove:           DefaultRemove(),
 	}
+}
 
-	maps.Copy(p.Allow, AllowLists())
-	maps.Copy(p.Allow, AllowImages())
-	maps.Copy(p.Allow, AllowTables())
-	maps.Copy(p.Allow, AllowGlobalStandard())
+// UserGeneratedContent returns a [sanitize.PolicyBuilder] suited for user
+// generated content. Call Build on the returned builder to obtain an immutable,
+// concurrency-safe [sanitize.Policy].
+//
+// It allows basic phrasing and text styling elements, lists, links, images and tables,
+// sets a default URI policy, and applies modifiers to add extra privacy and security
+// attributes to links, images, and IDs.
+func UserGeneratedContent() *sanitize.PolicyBuilder {
+	b := Base()
+	b.Allow = sanitize.Filter{
+		"a": {
+			"href":   sanitize.AnyValue,
+			"rel":    attr.Rel,
+			"target": blank,
+		},
+		"abbr":    sanitize.NoAttributes,
+		"acronym": sanitize.NoAttributes,
+		"area": {
+			"alt":    attr.FreeText,
+			"coords": attr.Coords,
+			"href":   sanitize.AnyValue,
+			"rel":    attr.Rel,
+			"shape":  attr.Shapes,
+			"target": blank,
+		},
+		"article":    sanitize.NoAttributes,
+		"aside":      sanitize.NoAttributes,
+		"b":          sanitize.NoAttributes,
+		"bdi":        {"dir": attr.Dir},
+		"bdo":        {"dir": attr.Dir},
+		"blockquote": {"cite": sanitize.AnyValue},
+		"br":         sanitize.NoAttributes,
+		"cite":       sanitize.NoAttributes,
+		"code":       sanitize.NoAttributes,
+		"del": {
+			"cite":     sanitize.AnyValue,
+			"datetime": attr.TimeISO8601,
+		},
+		"details":    {"open": attr.Open},
+		"dfn":        sanitize.NoAttributes,
+		"div":        sanitize.NoAttributes,
+		"em":         sanitize.NoAttributes,
+		"figcaption": sanitize.NoAttributes,
+		"figure":     sanitize.NoAttributes,
+		"h1":         sanitize.NoAttributes,
+		"h2":         sanitize.NoAttributes,
+		"h3":         sanitize.NoAttributes,
+		"h4":         sanitize.NoAttributes,
+		"h5":         sanitize.NoAttributes,
+		"h6":         sanitize.NoAttributes,
+		"hgroup":     sanitize.NoAttributes,
+		"hr":         sanitize.NoAttributes,
+		"i":          sanitize.NoAttributes,
+		"ins": {
+			"cite":     sanitize.AnyValue,
+			"datetime": attr.TimeISO8601,
+		},
+		"map":  {"name": attr.Name},
+		"mark": sanitize.NoAttributes,
+		"meter": {
+			"value":   double,
+			"min":     double,
+			"max":     double,
+			"low":     double,
+			"high":    double,
+			"optimum": double,
+		},
+		"p":   sanitize.NoAttributes,
+		"pre": sanitize.NoAttributes,
+		"progress": {
+			"value": double,
+			"max":   double,
+		},
+		"q":       {"cite": sanitize.AnyValue},
+		"rp":      sanitize.NoAttributes,
+		"rt":      sanitize.NoAttributes,
+		"ruby":    sanitize.NoAttributes,
+		"s":       sanitize.NoAttributes,
+		"samp":    sanitize.NoAttributes,
+		"section": sanitize.NoAttributes,
+		"small":   sanitize.NoAttributes,
+		"span":    sanitize.NoAttributes,
+		"strike":  sanitize.NoAttributes,
+		"strong":  sanitize.NoAttributes,
+		"sub":     sanitize.NoAttributes,
+		"summary": sanitize.NoAttributes,
+		"sup":     sanitize.NoAttributes,
+		"time":    {"datetime": attr.TimeISO8601},
+		"tt":      sanitize.NoAttributes,
+		"u":       sanitize.NoAttributes,
+		"var":     sanitize.NoAttributes,
+		"wbr":     sanitize.NoAttributes,
+	}
+	b.Must = sanitize.Filter{
+		"a":          {"href": sanitize.AnyValue},
+		"blockquote": {"cite": sanitize.AnyValue},
+		"map":        {"name": attr.Name},
+		"q":          {"cite": sanitize.AnyValue},
+		"img":        {"src": sanitize.AnyValue},
+	}
 
-	AddAttributeCrossOrigin(p)
-	AddAttributeRel(p)
-	AddAttributeTarget(p)
-	PrefixIDs(p, DefaultIDPrefix)
+	maps.Copy(b.Allow, AllowLists())
+	maps.Copy(b.Allow, AllowImages())
+	maps.Copy(b.Allow, AllowTables())
+	maps.Copy(b.Allow, AllowGlobalStandard())
 
-	return p
+	AddAttributeCrossOrigin(b)
+	AddAttributeRel(b)
+	AddAttributeTarget(b)
+	PrefixIDs(b, DefaultIDPrefix)
+
+	return b
 }
 
 // DefaultRemove returns a fresh map of dangerous or non-visual HTML and foreign
@@ -162,26 +174,26 @@ func DefaultRemove() map[sanitize.TagName]string {
 	}
 }
 
-// AllowLists returns a fresh filter to copy into a policy's Allow map to enable lists.
+// AllowLists returns a fresh filter to copy into a builder's Allow map to enable lists.
 func AllowLists() sanitize.Filter {
 	return sanitize.Filter{
 		"ol": {"type": attr.ListType},
 		"ul": {"type": attr.ListType},
 		"li": {"type": attr.ListType, "value": integer},
-		"dl": nil,
-		"dt": nil,
-		"dd": nil,
+		"dl": sanitize.NoAttributes,
+		"dt": sanitize.NoAttributes,
+		"dd": sanitize.NoAttributes,
 	}
 }
 
-// AllowImages returns a fresh filter to copy into a policy's Allow map to enable images.
+// AllowImages returns a fresh filter to copy into a builder's Allow map to enable images.
 func AllowImages() sanitize.Filter {
 	return sanitize.Filter{
 		"img": {
 			"align":       attr.ImgAlign,
 			"usemap":      attr.UseMap,
 			"alt":         attr.FreeText,
-			"src":         nil,
+			"src":         sanitize.AnyValue,
 			"height":      attr.NumberOrPercent,
 			"width":       attr.NumberOrPercent,
 			"crossorigin": anon,
@@ -189,10 +201,10 @@ func AllowImages() sanitize.Filter {
 	}
 }
 
-// AllowTables returns a fresh filter to copy into a policy's Allow map to enable tables.
+// AllowTables returns a fresh filter to copy into a builder's Allow map to enable tables.
 func AllowTables() sanitize.Filter {
 	return sanitize.Filter{
-		"caption": nil,
+		"caption": sanitize.NoAttributes,
 		"col": {
 			"align":  attr.CellAlign,
 			"height": attr.NumberOrPercent,
@@ -254,7 +266,7 @@ func AllowTables() sanitize.Filter {
 	}
 }
 
-// AllowGlobalStandard returns a fresh filter to copy into a policy's Allow map
+// AllowGlobalStandard returns a fresh filter to copy into a builder's Allow map
 // to enable basic global attributes via [sanitize.AllTags].
 func AllowGlobalStandard() sanitize.Filter {
 	return sanitize.Filter{

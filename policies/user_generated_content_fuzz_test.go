@@ -21,7 +21,13 @@ var payloads = []string{
 	`<script>alert(document.cookie)</script>`,
 }
 
-var ugc = policies.UserGeneratedContent()
+var ugc = func() *sanitize.Policy {
+	p, err := policies.UserGeneratedContent().Build()
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
 
 func sanit(t *testing.T, in string) string {
 	t.Helper()
@@ -112,16 +118,22 @@ func checkForEventHandlers(n *html.Node) bool {
 
 var (
 	bm          = bluemonday.UGCPolicy()
-	ugcModified = policies.UserGeneratedContent()
+	ugcModified *sanitize.Policy
 )
 
 func init() {
+	b := policies.UserGeneratedContent()
 	uris := policies.NewURIs()
 	uris.AllowSchemes["http"] = nil
-	ugcModified.URIs = uris
-	ugcModified.ModifyAttributes = map[sanitize.TagName][]sanitize.AttributeModifier{}
-	policies.AddAttributeCrossOrigin(ugcModified)
-	policies.AddAttributeRel(ugcModified, "nofollow", "noreferrer")
+	b.URIs = uris
+	b.ModifyAttributes = sanitize.Modifier{}
+	policies.AddAttributeCrossOrigin(b)
+	policies.AddAttributeRel(b, "nofollow", "noreferrer")
+	var err error
+	ugcModified, err = b.Build()
+	if err != nil {
+		panic(err)
+	}
 
 	bm.RequireNoReferrerOnLinks(true)
 	bm.RequireNoFollowOnLinks(true)

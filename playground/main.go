@@ -52,7 +52,10 @@ func main() {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = io.WriteString(w, strings.ReplaceAll(indexHTML, "__CSP_NONCE__", nonce))
 	})
-	p := policies.UserGeneratedContent()
+	p, err := policies.UserGeneratedContent().Build()
+	if err != nil {
+		panic(err)
+	}
 	SanitizeEP.Register(mux, func(_ context.Context, req string) (Response, error) {
 		var resp Response
 

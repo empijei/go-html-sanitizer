@@ -92,14 +92,14 @@ func FuzzContextAndMXSS(f *testing.F) {
 		out := sanitizeChecked(t, ugcPolicy, in)
 
 		// Full multi-layer security check (scripting=true/false, tokenizer, gen2).
-		verifySanitized(t, ugcPolicy, in, out, opts)
+		verifySanitized(t, ugcBuilder, in, out, opts)
 
 		// Host container embedding & breakout check.
-		verifyHostContainerIsolation(t, ugcPolicy, in, out, host, opts)
+		verifyHostContainerIsolation(t, ugcBuilder, in, out, host, opts)
 
 		// 3-generation innerHTML round-trip check (parse -> render -> parse -> render -> parse)
 		// alternating scripting modes to catch delayed mXSS mutations.
-		spec := compilePolicySpec(ugcPolicy)
+		spec := compilePolicySpec(ugcBuilder)
 		cur := out
 		for gen := 1; gen <= 3; gen++ {
 			scripting := gen%2 == 1

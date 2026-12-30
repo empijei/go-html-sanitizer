@@ -2,6 +2,7 @@ package policies
 
 import (
 	"encoding/base64"
+	"maps"
 	"math"
 	"net/url"
 	"strings"
@@ -26,6 +27,8 @@ type URIs struct {
 	// TODO src rewriters
 }
 
+var _ sanitize.CloneableURIs = (*URIs)(nil)
+
 // NewURIs returns a new URI policy.
 func NewURIs() *URIs {
 	return &URIs{
@@ -35,6 +38,25 @@ func NewURIs() *URIs {
 			"data":   filterDataURIs,
 		},
 	}
+}
+
+// Clone returns a deep copy of u so callers can mutate the clone independently.
+func (u *URIs) Clone() *URIs {
+	if u == nil {
+		return nil
+	}
+	return &URIs{
+		AllowSchemes:  maps.Clone(u.AllowSchemes),
+		BlockRelative: u.BlockRelative,
+	}
+}
+
+// CloneURIs implements [sanitize.CloneableURIs].
+func (u *URIs) CloneURIs() sanitize.URIs {
+	if u == nil {
+		return nil
+	}
+	return u.Clone()
 }
 
 // Validator implements [sanitize.URIs].

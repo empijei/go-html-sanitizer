@@ -60,35 +60,36 @@ var allURITargets = []uriTarget{
 	{"tfoot", "background"},
 }
 
-func makeAllURIsPolicy(uris sanitize.URIs) *sanitize.Policy {
+func makeAllURIsPolicy(uris sanitize.URIs) (*sanitize.PolicyBuilder, *sanitize.Policy) {
 	allow := sanitize.Filter{}
 	for _, ut := range allURITargets {
 		if allow[ut.tag] == nil {
-			allow[ut.tag] = map[sanitize.AttributeName]sanitize.AttributeFilter{}
+			allow[ut.tag] = sanitize.Attributes{}
 		}
-		allow[ut.tag][ut.attr] = nil
+		allow[ut.tag][ut.attr] = sanitize.AnyValue
 	}
 	// Ensure table wrapper tags are allowed when fuzzing table cell attributes.
 	for _, t := range []string{"table", "tbody", "thead", "tfoot", "tr", "td", "th"} {
 		if allow[t] == nil {
-			allow[t] = map[sanitize.AttributeName]sanitize.AttributeFilter{}
+			allow[t] = sanitize.Attributes{}
 		}
 	}
-	return &sanitize.Policy{
+	b := &sanitize.PolicyBuilder{
 		Allow:  allow,
 		URIs:   uris,
 		Remove: map[sanitize.TagName]string{"script": "", "style": ""},
 	}
+	return b, mustBuildFuzz(b)
 }
 
 var (
-	uriPolicyRelativeAllowed = makeAllURIsPolicy(policies.NewURIs())
-	uriPolicyRelativeBlocked = func() *sanitize.Policy {
+	uriBuilderRelativeAllowed, uriPolicyRelativeAllowed = makeAllURIsPolicy(policies.NewURIs())
+	uriBuilderRelativeBlocked, uriPolicyRelativeBlocked = func() (*sanitize.PolicyBuilder, *sanitize.Policy) {
 		u := policies.NewURIs()
 		u.BlockRelative = true
 		return makeAllURIsPolicy(u)
 	}()
-	uriPolicyDefaultNil = makeAllURIsPolicy(nil)
+	uriBuilderDefaultNil, uriPolicyDefaultNil = makeAllURIsPolicy(nil)
 )
 
 // FuzzURIAndSrcsetSmuggling targets URL validation, protocol smuggling,
@@ -115,25 +116,25 @@ func FuzzURIAndSrcsetSmuggling(f *testing.F) {
 		for _, in := range variants {
 			// 1. Default policies.NewURIs() (relative allowed)
 			outRel := sanitizeChecked(t, uriPolicyRelativeAllowed, in)
-			verifySanitized(t, uriPolicyRelativeAllowed, in, outRel, oracleOptions{
+			verifySanitized(t, uriBuilderRelativeAllowed, in, outRel, oracleOptions{
 				allowRelative: true,
 			})
 
 			// 2. policies.NewURIs() with BlockRelative = true
 			outNoRel := sanitizeChecked(t, uriPolicyRelativeBlocked, in)
-			verifySanitized(t, uriPolicyRelativeBlocked, in, outNoRel, oracleOptions{
+			verifySanitized(t, uriBuilderRelativeBlocked, in, outNoRel, oracleOptions{
 				allowRelative: false,
 			})
 
 			// 3. Policy with URIs == nil MUST block all URI-bearing attributes
 			outNil := sanitizeChecked(t, uriPolicyDefaultNil, in)
-			verifySanitized(t, uriPolicyDefaultNil, in, outNil, oracleOptions{
+			verifySanitized(t, uriBuilderDefaultNil, in, outNil, oracleOptions{
 				checkNoURIs: true,
 			})
 
 			// 4. Built-in UserGeneratedContent policy
 			outUGC := sanitizeChecked(t, ugcPolicy, in)
-			verifySanitized(t, ugcPolicy, in, outUGC, oracleOptions{
+			verifySanitized(t, ugcBuilder, in, outUGC, oracleOptions{
 				allowRelative: true,
 			})
 		}
@@ -153,7 +154,7 @@ func wrapURITag(ut uriTarget, attrMarkup string) string {
 	}
 }
 
-var styleFuzzPolicy = func() *sanitize.Policy {
+var styleFuzzBuilder, styleFuzzPolicy = func() (*sanitize.PolicyBuilder, *sanitize.Policy) {
 	safeColor := match.Or(
 		match.WordsToLower("red", "green", "blue", "black", "white", "gray", "transparent"),
 		match.Combine(match.Exact("#"), match.ASCIISetFrom([]byte("0123456789abcdefABCDEF")...).StepBetween(3, 6)),
@@ -161,38 +162,34 @@ var styleFuzzPolicy = func() *sanitize.Policy {
 	safeSize := match.Combine(match.IntegerBetween(1, 200), match.WordsToLower("px", "em", "rem", "%")).Matcher()
 	safeAlign := match.WordsToLower("left", "right", "center", "justify").Matcher()
 
-	return &sanitize.Policy{
+	b := &sanitize.PolicyBuilder{
 		Allow: sanitize.Filter{
-			"div":            nil,
-			"span":           nil,
-			"p":              nil,
-			"b":              nil,
-			"u":              nil,
-			sanitize.AllTags: {"style": nil},
+			"div":  sanitize.NoAttributes,
+			"span": sanitize.NoAttributes,
+			"p":    sanitize.NoAttributes,
+			"b":    sanitize.NoAttributes,
+			"u":    sanitize.NoAttributes,
 		},
-		ModifyAttributes: sanitize.Modifier{
-			sanitize.AllTags: {
-				sanitize.StyleAttribute(func(_ sanitize.TagName, st sanitize.StyleToken) bool {
-					if st.Important {
-						return false
-					}
-					switch st.Property {
-					case "color":
-						return safeColor(st.Expression)
-					case "font-size":
-						return safeSize(st.Expression)
-					case "text-align":
-						return safeAlign(st.Expression)
-					}
-					return false
-				}),
-			},
+		Style: func(_ sanitize.TagName, st sanitize.StyleToken) bool {
+			if st.Important {
+				return false
+			}
+			switch st.Property {
+			case "color":
+				return safeColor(st.Expression)
+			case "font-size":
+				return safeSize(st.Expression)
+			case "text-align":
+				return safeAlign(st.Expression)
+			}
+			return false
 		},
 		Remove: map[sanitize.TagName]string{"script": "", "style": ""},
 	}
+	return b, mustBuildFuzz(b)
 }()
 
-// FuzzStyleAttributeSanitization targets sanitize.StyleAttribute and the CSS
+// FuzzStyleAttributeSanitization targets PolicyBuilder.Style and the CSS
 // declaration tokenizer against CSS injection, javascript:/data: URLs,
 // expression(), -moz-binding, behavior:, @import, CSS comments/escapes,
 // !important bypasses, attribute breakout, and duplicate style attributes.
@@ -226,12 +223,12 @@ func FuzzStyleAttributeSanitization(f *testing.F) {
 
 		for _, in := range inputs {
 			out := sanitizeChecked(t, styleFuzzPolicy, in)
-			verifySanitized(t, styleFuzzPolicy, in, out, opts)
-			verifyHostContainerIsolation(t, styleFuzzPolicy, in, out, "div", opts)
+			verifySanitized(t, styleFuzzBuilder, in, out, opts)
+			verifyHostContainerIsolation(t, styleFuzzBuilder, in, out, "div", opts)
 
 			// Idempotent security on second pass
 			out2 := sanitizeChecked(t, styleFuzzPolicy, out)
-			verifySanitized(t, styleFuzzPolicy, in, out2, opts)
+			verifySanitized(t, styleFuzzBuilder, in, out2, opts)
 		}
 	})
 }

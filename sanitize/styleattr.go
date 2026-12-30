@@ -10,26 +10,18 @@ import (
 	"golang.org/x/net/html"
 )
 
-// StyleFilter allows to filter style attribute values.
-type StyleFilter func(tag TagName, style StyleToken) (keep bool)
-
-// StyleAttribute is a helper to create attribute modifiers that sanitize the "style"
-// attribute, scanning each token and allowing for fine-grained filtering on style
-// properties and expressions.
-//
-// For most policies, prefer setting [Policy.Style] directly instead of combining
-// StyleAttribute with "style": nil in [Policy.Allow], so the policy fails closed
-// even if modifiers are omitted or reordered.
+// StyleFilter allows to filter inline HTML "style" attribute declarations via
+// [PolicyBuilder.Style].
 //
 // Always validate [StyleToken.Expression] in addition to [StyleToken.Property]
 // to prevent UI redressing, overlay clickjacking, and rendering DoS.
 //
-// # Example using Policy.Style:
+// # Example using PolicyBuilder.Style:
 //
-//	p := &sanitize.Policy{
+//	b := &sanitize.PolicyBuilder{
 //		Allow: sanitize.Filter{
-//			"b": nil,
-//			"u": nil,
+//			"b": sanitize.NoAttributes,
+//			"u": sanitize.NoAttributes,
 //		},
 //		Style: func(tag sanitize.TagName, style sanitize.StyleToken) (keep bool) {
 //			if style.Important {
@@ -42,11 +34,7 @@ type StyleFilter func(tag TagName, style StyleToken) (keep bool)
 //			return false
 //		},
 //	}
-func StyleAttribute(sf StyleFilter) AttributeModifier {
-	return func(tag TagName, attrs *[]html.Attribute) {
-		sanitizeStyleAttr(tag, attrs, sf)
-	}
-}
+type StyleFilter func(tag TagName, style StyleToken) (keep bool)
 
 func sanitizeStyleAttr(tag TagName, attrs *[]html.Attribute, sf StyleFilter) {
 	pos := -1

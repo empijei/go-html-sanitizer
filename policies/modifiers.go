@@ -11,19 +11,23 @@ import (
 	"golang.org/x/net/html"
 )
 
-// ensureAttrAllowed ensures that if tag is already enabled in p.Allow,
+// ensureAttrAllowed ensures that if tag is already enabled in b.Allow,
 // the attribute is allowed and accepts requiredVal so filterAttributes will not
 // silently strip an attribute injected by a security-enforcing modifier.
-func ensureAttrAllowed(p *sanitize.Policy, tag sanitize.TagName, attrName sanitize.AttributeName, flt sanitize.AttributeFilter, requiredVal string) {
-	if p == nil {
+func ensureAttrAllowed(b *sanitize.PolicyBuilder, tag sanitize.TagName, attrName sanitize.AttributeName, flt sanitize.AttributeFilter, requiredVal string) {
+	if b == nil {
 		return
 	}
-	allowMap, inAllow := p.Allow[tag]
+	allowMap, inAllow := b.Allow[tag]
 	if !inAllow {
 		return
 	}
 	if match, ok := allowMap[attrName]; ok {
-		if match == nil || match(requiredVal) {
+		if match == nil {
+			allowMap[attrName] = flt
+			return
+		}
+		if match(requiredVal) {
 			return
 		}
 		allowMap[attrName] = func(v string) bool {
@@ -31,39 +35,43 @@ func ensureAttrAllowed(p *sanitize.Policy, tag sanitize.TagName, attrName saniti
 		}
 		return
 	}
-	if match, ok := p.Must[tag][attrName]; ok {
-		if match == nil || match(requiredVal) {
+	if match, ok := b.Must[tag][attrName]; ok {
+		if match == nil {
+			b.Must[tag][attrName] = flt
 			return
 		}
-		p.Must[tag][attrName] = func(v string) bool {
+		if match(requiredVal) {
+			return
+		}
+		b.Must[tag][attrName] = func(v string) bool {
 			return match(v) || flt(v)
 		}
 		return
 	}
-	if match, ok := p.Allow[sanitize.AllTags][attrName]; ok {
-		if match == nil || match(requiredVal) {
+	if match, ok := b.Allow[sanitize.AllTags][attrName]; ok {
+		if match != nil && match(requiredVal) {
 			return
 		}
 	}
 	if allowMap == nil {
-		allowMap = map[sanitize.AttributeName]sanitize.AttributeFilter{}
-		p.Allow[tag] = allowMap
+		allowMap = sanitize.Attributes{}
+		b.Allow[tag] = allowMap
 	}
 	allowMap[attrName] = flt
 }
 
-// setMustAttr sets a mandatory attribute constraint on p.Must[tag][attrName]
+// setMustAttr sets a mandatory attribute constraint on b.Must[tag][attrName]
 // (which does not implicitly allow tag) and reconciles any existing rule on
-// p.Allow[tag][attrName] so the enforced value is not stripped.
-func setMustAttr(p *sanitize.Policy, tag sanitize.TagName, attrName sanitize.AttributeName, flt sanitize.AttributeFilter) {
-	if p.Must == nil {
-		p.Must = sanitize.Filter{}
+// b.Allow[tag][attrName] so the enforced value is not stripped.
+func setMustAttr(b *sanitize.PolicyBuilder, tag sanitize.TagName, attrName sanitize.AttributeName, flt sanitize.AttributeFilter) {
+	if b.Must == nil {
+		b.Must = sanitize.Filter{}
 	}
-	if p.Must[tag] == nil {
-		p.Must[tag] = map[sanitize.AttributeName]sanitize.AttributeFilter{}
+	if b.Must[tag] == nil {
+		b.Must[tag] = sanitize.Attributes{}
 	}
-	p.Must[tag][attrName] = flt
-	if allowMap, ok := p.Allow[tag]; ok && allowMap != nil {
+	b.Must[tag][attrName] = flt
+	if allowMap, ok := b.Allow[tag]; ok && allowMap != nil {
 		if _, hasAttr := allowMap[attrName]; hasAttr {
 			allowMap[attrName] = flt
 		}
@@ -106,15 +114,15 @@ const (
 
 // AddIFrameSandbox forces the sandbox value on iframes to match the specified allowlist.
 //
-// It also registers "sandbox" in p.Must["iframe"] (which does not enable iframes
-// unless "iframe" is in p.Allow), so iframes fail closed regardless of call order
+// It also registers "sandbox" in b.Must["iframe"] (which does not enable iframes
+// unless "iframe" is in b.Allow), so iframes fail closed regardless of call order
 // and can never survive without the configured sandbox attribute.
 //
 // Security warning: never combine [SandboxAllowScripts] and [SandboxAllowSameOrigin]
 // on untrusted or same-origin iframes, as the framed document can remove its own
 // sandbox attribute and escape sandboxing.
-func AddIFrameSandbox(p *sanitize.Policy, allow ...SandboxValue) {
-	if p == nil {
+func AddIFrameSandbox(b *sanitize.PolicyBuilder, allow ...SandboxValue) {
+	if b == nil {
 		return
 	}
 	var sb strings.Builder
@@ -129,39 +137,39 @@ func AddIFrameSandbox(p *sanitize.Policy, allow ...SandboxValue) {
 	applySandbox := func(_ string, attrs *[]html.Attribute) {
 		sanitize.SetAttribute(attrs, "sandbox", sbx)
 	}
-	if p.ModifyAttributes == nil {
-		p.ModifyAttributes = map[sanitize.TagName][]sanitize.AttributeModifier{}
+	if b.ModifyAttributes == nil {
+		b.ModifyAttributes = sanitize.Modifier{}
 	}
-	p.ModifyAttributes["iframe"] = append(p.ModifyAttributes["iframe"], applySandbox)
-	setMustAttr(p, "iframe", "sandbox", match.Exact(sbx).Matcher())
+	b.ModifyAttributes["iframe"] = append(b.ModifyAttributes["iframe"], applySandbox)
+	setMustAttr(b, "iframe", "sandbox", match.Exact(sbx).Matcher())
 }
 
 // AddAttributeCrossOrigin adds the crossorigin=anonymous attribute to tags that support it.
 //
-// It also registers "crossorigin" in p.Must for those tags (without enabling the
+// It also registers "crossorigin" in b.Must for those tags (without enabling the
 // tags themselves), so enabled media/resource tags fail closed regardless of call order.
-func AddAttributeCrossOrigin(p *sanitize.Policy) {
-	if p == nil {
+func AddAttributeCrossOrigin(b *sanitize.PolicyBuilder) {
+	if b == nil {
 		return
 	}
 	add := func(_ string, attrs *[]html.Attribute) {
 		sanitize.SetAttribute(attrs, "crossorigin", "anonymous")
 	}
-	addCrossOriginMap := map[sanitize.TagName][]sanitize.AttributeModifier{
+	addCrossOriginMap := sanitize.Modifier{
 		"audio": {add}, "img": {add}, "link": {add}, "script": {add}, "video": {add},
 	}
-	p.ModifyAttributes.Add(addCrossOriginMap)
+	b.ModifyAttributes.Add(addCrossOriginMap)
 	for tag := range addCrossOriginMap {
-		setMustAttr(p, tag, "crossorigin", anon)
+		setMustAttr(b, tag, "crossorigin", anon)
 	}
 }
 
 // AddAttributeTarget adds the target=_blank attribute to tags with external URLs.
 //
 // Call AddAttributeTarget after enabling the relevant tags ("a", "area", "link")
-// in p.Allow so that "target" is automatically allowed on those tags.
-func AddAttributeTarget(p *sanitize.Policy) {
-	if p == nil {
+// in b.Allow so that "target" is automatically allowed on those tags.
+func AddAttributeTarget(b *sanitize.PolicyBuilder) {
+	if b == nil {
 		return
 	}
 	add := func(_ string, attrs *[]html.Attribute) {
@@ -189,12 +197,12 @@ func AddAttributeTarget(p *sanitize.Policy) {
 		}
 		sanitize.SetAttribute(attrs, "target", "_blank")
 	}
-	addTargetMap := map[sanitize.TagName][]sanitize.AttributeModifier{
+	addTargetMap := sanitize.Modifier{
 		"a": {add}, "area": {add}, "link": {add},
 	}
-	p.ModifyAttributes.Add(addTargetMap)
+	b.ModifyAttributes.Add(addTargetMap)
 	for tag := range addTargetMap {
-		ensureAttrAllowed(p, tag, "target", blank, "_blank")
+		ensureAttrAllowed(b, tag, "target", blank, "_blank")
 	}
 }
 
@@ -222,11 +230,11 @@ func parseRelTokens(vals []string) ([]string, map[string]struct{}) {
 // Passing no arguments (or only whitespace) adds a safe set of defaults.
 //
 // Call AddAttributeRel after enabling and configuring "rel" filters on the
-// relevant tags ("a", "area", "base", "link") in p.Allow: AddAttributeRel
-// updates and snapshots those filters so the policy can be cloned and used
-// concurrently without sharing mutable state.
-func AddAttributeRel(p *sanitize.Policy, vals ...string) {
-	if p == nil {
+// relevant tags ("a", "area", "base", "link") in b.Allow: AddAttributeRel
+// updates and snapshots those filters so the builder can be cloned and built
+// safely without sharing mutable state.
+func AddAttributeRel(b *sanitize.PolicyBuilder, vals ...string) {
+	if b == nil {
 		return
 	}
 	reqVals, reqSet := parseRelTokens(vals)
@@ -261,20 +269,20 @@ func AddAttributeRel(p *sanitize.Policy, vals ...string) {
 		relFlt = relTokenFilter(attr.Rel)
 	}
 	for _, tag := range relTags {
-		if allowMap, inAllow := p.Allow[tag]; inAllow {
+		if allowMap, inAllow := b.Allow[tag]; inAllow {
 			if match, ok := allowMap["rel"]; ok && match != nil && !match(prebuilt) {
 				allowMap["rel"] = relTokenFilter(match)
 				continue
 			}
 		}
-		ensureAttrAllowed(p, tag, "rel", relFlt, prebuilt)
+		ensureAttrAllowed(b, tag, "rel", relFlt, prebuilt)
 	}
 
 	// Snapshot the effective rel filter per tag so the modifier never reads
-	// mutable Policy maps during sanitization (safe across Policy.Clone).
+	// mutable PolicyBuilder maps during sanitization.
 	tagFilters := make(map[sanitize.TagName]sanitize.AttributeFilter, len(relTags))
 	for _, tag := range relTags {
-		tagFilters[tag] = relAttrFilter(p, tag)
+		tagFilters[tag] = relAttrFilter(b, tag)
 	}
 
 	add := func(tag string, attrs *[]html.Attribute) {
@@ -346,17 +354,17 @@ func AddAttributeRel(p *sanitize.Policy, vals ...string) {
 	for _, tag := range relTags {
 		addRelMap[tag] = []sanitize.AttributeModifier{add}
 	}
-	p.ModifyAttributes.Add(addRelMap)
+	b.ModifyAttributes.Add(addRelMap)
 }
 
-func relAttrFilter(p *sanitize.Policy, tag sanitize.TagName) sanitize.AttributeFilter {
-	if flt, ok := p.Allow[tag]["rel"]; ok {
+func relAttrFilter(b *sanitize.PolicyBuilder, tag sanitize.TagName) sanitize.AttributeFilter {
+	if flt, ok := b.Allow[tag]["rel"]; ok {
 		return flt
 	}
-	if flt, ok := p.Must[tag]["rel"]; ok {
+	if flt, ok := b.Must[tag]["rel"]; ok {
 		return flt
 	}
-	if flt, ok := p.Allow[sanitize.AllTags]["rel"]; ok {
+	if flt, ok := b.Allow[sanitize.AllTags]["rel"]; ok {
 		return flt
 	}
 	return nil
@@ -375,8 +383,8 @@ const DefaultIDPrefix = "user-content-"
 //
 // Passing an empty prefix uses [DefaultIDPrefix]. The transformation is
 // idempotent: values that already start with the prefix are not double-prefixed.
-func PrefixIDs(p *sanitize.Policy, prefix string) {
-	if p == nil {
+func PrefixIDs(b *sanitize.PolicyBuilder, prefix string) {
+	if b == nil {
 		return
 	}
 	if prefix == "" {
@@ -444,7 +452,7 @@ func PrefixIDs(p *sanitize.Policy, prefix string) {
 		}
 	}
 
-	p.ModifyAttributes.Add(sanitize.Modifier{
+	b.ModifyAttributes.Add(sanitize.Modifier{
 		sanitize.AllTags: {prefixID},
 		"map":            {prefixName},
 		"img":            {prefixName, prefixUseMap},

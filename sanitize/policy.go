@@ -28,8 +28,11 @@ type (
 	// attribute.
 	AttributeFilter func(attrValue string) (keep bool)
 
+	// Attributes maps allowed attribute names to their value filters for a single tag.
+	Attributes = map[AttributeName]AttributeFilter
+
 	// Filter matches specific tags and attributes.
-	Filter map[TagName]map[AttributeName]AttributeFilter
+	Filter map[TagName]Attributes
 
 	// AttributeModifier allows to modify a slice of attributes for a node.
 	AttributeModifier func(tag TagName, attrs *[]html.Attribute)
@@ -38,17 +41,28 @@ type (
 	Modifier map[TagName][]AttributeModifier
 )
 
+// NoAttributes is a sentinel indicating that a tag is allowed with no
+// attributes. It is equivalent to a nil [Attributes] map.
+var NoAttributes Attributes
+
+// AnyValue is an [AttributeFilter] that permits any attribute value (subject to
+// [PolicyBuilder.URIs] checks for URI-bearing attributes).
+//
+// Pass AnyValue explicitly rather than nil: [PolicyBuilder.Build] rejects nil
+// AttributeFilter entries so omitted filters never fail open.
+func AnyValue(string) bool { return true }
+
 const (
 	// AllTags allows to specify rules that apply to all tags.
 	//
-	// In [Policy.Allow], tag-specific attribute rules in Allow or Must take
+	// In [PolicyBuilder.Allow], tag-specific attribute rules in Allow or Must take
 	// precedence over AllTags: a more specific rule on a tag can either tighten
-	// or loosen (for example, with a nil allow-all filter) an attribute filter
-	// configured under AllTags.
+	// or loosen (for example, with [AnyValue]) an attribute filter configured
+	// under AllTags.
 	AllTags TagName = "*"
 
 	// DefaultMaxDepth is the default maximum DOM tree nesting depth enforced
-	// when [Policy.MaxDepth] is <= 0.
+	// when [PolicyBuilder.MaxDepth] is <= 0.
 	DefaultMaxDepth = 512
 )
 
@@ -60,26 +74,41 @@ type URIs interface {
 	Validator(tag TagName, attr AttributeName) (validator AttributeFilter, applies bool)
 }
 
-// Policy is a policy to sanitize HTML.
+// CloneableURIs is an optional interface that a [URIs] implementation may
+// implement so [PolicyBuilder.Build] and [PolicyBuilder.Clone] can deep-copy it
+// and prevent shared mutable state between builders and built policies.
+type CloneableURIs interface {
+	URIs
+	CloneURIs() URIs
+}
+
+func cloneURIs(u URIs) URIs {
+	if u == nil {
+		return nil
+	}
+	if cu, ok := u.(CloneableURIs); ok {
+		return cu.CloneURIs()
+	}
+	return u
+}
+
+// PolicyBuilder configures an HTML sanitization policy. Call [PolicyBuilder.Build]
+// to compile it into an immutable, concurrency-safe [Policy].
 //
-// TextNodes and ElementNodes are the only type of nodes that are kept.
-// All tag and attribute keys configured in Policy maps must be lowercase.
-//
-// Once a policy is built, it's safe for concurrent use as long as its fields are
-// not modified. Use [Policy.Clone] before mutating an existing policy.
-type Policy struct {
+// All tag and attribute keys configured in PolicyBuilder maps must be lowercase.
+type PolicyBuilder struct {
 	// Allow is the tags allowlist. Adding tags and attributes here means that those
 	// tags may appear with any (or none) of the specified attributes.
 	//
-	// If a tag appears with a nil value, it's allowed, but with no attributes.
+	// If a tag maps to [NoAttributes] (nil), the tag is allowed with no attributes.
 	//
-	// If an AttributeFilter doesn't match the given attribute, the whole attribute is removed.
-	//
-	// A nil AttributeFilter is treated like an allow-all.
+	// Every AttributeFilter in an Attributes map must be non-nil; use [AnyValue]
+	// to allow any attribute value. If an AttributeFilter returns false, the
+	// attribute is removed.
 	//
 	// The special value [AllTags] can be used to allow attributes on all tags.
 	// Tag-specific rules in Allow or Must take precedence over [AllTags], so a
-	// more specific rule for a tag can tighten or loosen (e.g. via a nil filter)
+	// more specific rule for a tag can tighten or loosen (e.g. via [AnyValue])
 	// a filter set under [AllTags].
 	//
 	// Rules are applied after modifiers.
@@ -89,12 +118,12 @@ type Policy struct {
 	// Must is strictly a constraint and does not implicitly allow a tag: a tag
 	// must still be present in Allow to be kept. Allowed tags that also appear
 	// in Must are kept if and only if they have all the attributes specified
-	// (matching their filters, if non-nil). [AllTags] is not supported in Must.
+	// (matching their filters). [AllTags] is not supported in Must.
 	//
 	// Attributes listed in Must for an allowed tag are also permitted during
 	// attribute filtering even if not repeated in Allow. As with Allow, a
 	// tag-specific entry in Must takes precedence over [AllTags] and can loosen
-	// a global filter (for example, with a nil AttributeFilter).
+	// a global filter (for example, with [AnyValue]).
 	Must Filter
 	// URIs is the policy applied to URIs.
 	//
@@ -135,45 +164,113 @@ type Policy struct {
 	MaxDepth int
 }
 
-// Clone returns a deep copy of the policy's maps and modifier slices so the
-// returned policy can be modified safely without affecting the original.
-// The URIs interface value and function fields (filters, modifiers, Style) are
-// copied as-is.
-func (p *Policy) Clone() *Policy {
-	if p == nil {
+// Clone returns a deep copy of the builder's maps, modifier slices, and
+// (when implementing [CloneableURIs]) URI policy so the returned builder can be
+// modified safely without affecting the original.
+func (b *PolicyBuilder) Clone() *PolicyBuilder {
+	if b == nil {
 		return nil
 	}
-	cp := &Policy{
-		URIs:     p.URIs,
-		Style:    p.Style,
-		Remove:   maps.Clone(p.Remove),
-		MaxDepth: p.MaxDepth,
+	cp := &PolicyBuilder{
+		URIs:     cloneURIs(b.URIs),
+		Style:    b.Style,
+		Remove:   maps.Clone(b.Remove),
+		MaxDepth: b.MaxDepth,
 	}
-	if p.Allow != nil {
-		cp.Allow = make(Filter, len(p.Allow))
-		for k, v := range p.Allow {
+	if b.Allow != nil {
+		cp.Allow = make(Filter, len(b.Allow))
+		for k, v := range b.Allow {
 			cp.Allow[k] = maps.Clone(v)
 		}
 	}
-	if p.Must != nil {
-		cp.Must = make(Filter, len(p.Must))
-		for k, v := range p.Must {
+	if b.Must != nil {
+		cp.Must = make(Filter, len(b.Must))
+		for k, v := range b.Must {
 			cp.Must[k] = maps.Clone(v)
 		}
 	}
-	if p.ModifyAttributes != nil {
-		cp.ModifyAttributes = make(Modifier, len(p.ModifyAttributes))
-		for k, v := range p.ModifyAttributes {
+	if b.ModifyAttributes != nil {
+		cp.ModifyAttributes = make(Modifier, len(b.ModifyAttributes))
+		for k, v := range b.ModifyAttributes {
 			cp.ModifyAttributes[k] = slices.Clone(v)
 		}
 	}
 	return cp
 }
 
+// Build validates and compiles the builder into an immutable, concurrency-safe
+// [Policy]. Subsequent mutations to the builder do not affect the returned Policy.
+func (b *PolicyBuilder) Build() (*Policy, error) {
+	if b == nil {
+		return nil, errors.New("nil policy builder")
+	}
+	allow, err := cloneAndCheckFilter("Allow", b.Allow)
+	if err != nil {
+		return nil, err
+	}
+	must, err := cloneAndCheckFilter("Must", b.Must)
+	if err != nil {
+		return nil, err
+	}
+	var modifs Modifier
+	if b.ModifyAttributes != nil {
+		modifs = make(Modifier, len(b.ModifyAttributes))
+		for k, v := range b.ModifyAttributes {
+			modifs[k] = slices.Clone(v)
+		}
+	}
+	return &Policy{
+		allow:            allow,
+		must:             must,
+		uris:             cloneURIs(b.URIs),
+		style:            b.Style,
+		modifyAttributes: modifs,
+		remove:           maps.Clone(b.Remove),
+		maxDepth:         b.MaxDepth,
+	}, nil
+}
+
+func cloneAndCheckFilter(field string, f Filter) (Filter, error) {
+	if f == nil {
+		return nil, nil
+	}
+	out := make(Filter, len(f))
+	for tag, attrs := range f {
+		if attrs == nil {
+			out[tag] = nil
+			continue
+		}
+		cloned := make(Attributes, len(attrs))
+		for attrName, flt := range attrs {
+			if flt == nil {
+				return nil, fmt.Errorf("%s: nil AttributeFilter for %q.%q (use sanitize.AnyValue to allow any value)", field, tag, attrName)
+			}
+			cloned[attrName] = flt
+		}
+		out[tag] = cloned
+	}
+	return out, nil
+}
+
+// Policy is an immutable, compiled policy to sanitize HTML.
+//
+// Create a Policy via [PolicyBuilder.Build] (or use the zero value &Policy{}
+// for a strict deny-all policy). TextNodes and ElementNodes are the only node
+// types kept. A Policy is safe for concurrent use by multiple goroutines.
+type Policy struct {
+	allow            Filter
+	must             Filter
+	uris             URIs
+	style            StyleFilter
+	modifyAttributes Modifier
+	remove           map[TagName]string
+	maxDepth         int
+}
+
 // SetAttribute sets or replaces the attribute named key in attrs with val,
 // removing any duplicate entries with the same key. If key contains a ":"
 // prefix (e.g. "xlink:href"), the portion before ":" is treated as the
-// attribute namespace.
+// attribute namespace when appending a new attribute.
 //
 // Prefer SetAttribute over raw slice append in custom [AttributeModifier]
 // functions so user-supplied attributes cannot shadow policy-enforced values.
@@ -318,16 +415,16 @@ func isLiteralChildTag(tag string) bool {
 
 func (p *Policy) sanitizeDOM(fr *fragment) error {
 	var remove []*html.Node
-	uris := p.URIs
+	uris := p.uris
 	if uris == nil {
 		uris = defaultURIPolicy
 	}
-	maxDepth := p.MaxDepth
+	maxDepth := p.maxDepth
 	if maxDepth <= 0 {
 		maxDepth = DefaultMaxDepth
 	}
-	globAllow := p.Allow[AllTags]
-	globModif := p.ModifyAttributes[AllTags]
+	globAllow := p.allow[AllTags]
+	globModif := p.modifyAttributes[AllTags]
 
 	// Iterative pre-order DFS so deeply nested inputs cannot exhaust the Go
 	// call stack during traversal or subsequent recursive html.Render.
@@ -359,7 +456,7 @@ func (p *Policy) sanitizeDOM(fr *fragment) error {
 			// Run the sanitizer
 		}
 		tagName := n.Data
-		if replace, ok := p.Remove[tagName]; ok {
+		if replace, ok := p.remove[tagName]; ok {
 			replaceWithText(n, replace)
 			continue
 		}
@@ -381,7 +478,7 @@ func (p *Policy) sanitizeDOM(fr *fragment) error {
 			continue
 		}
 
-		allowAttrs, allowedTag := p.Allow[tagName]
+		allowAttrs, allowedTag := p.allow[tagName]
 		if !allowedTag {
 			remove = append(remove, n)
 			for c := n.LastChild; c != nil; c = c.PrevSibling {
@@ -389,11 +486,11 @@ func (p *Policy) sanitizeDOM(fr *fragment) error {
 			}
 			continue
 		}
-		mustAttrs, mustTag := p.Must[tagName]
+		mustAttrs, mustTag := p.must[tagName]
 		p.dedupeAttributes(n)
 		p.applyModifiers(globModif, tagName, n)
-		if p.Style != nil {
-			sanitizeStyleAttr(tagName, &n.Attr, p.Style)
+		if p.style != nil {
+			sanitizeStyleAttr(tagName, &n.Attr, p.style)
 		}
 		p.filterAttributes(n, uris, tagName, globAllow, allowAttrs, mustAttrs)
 		if mustTag && !p.checkMust(mustAttrs, n) {
@@ -424,7 +521,7 @@ func (p *Policy) sanitizeDOM(fr *fragment) error {
 
 var mustAttrPool = mpool.New[AttributeName, AttributeFilter]()
 
-func (*Policy) checkMust(mustAttrs map[AttributeName]AttributeFilter, n *html.Node) (keep bool) {
+func (*Policy) checkMust(mustAttrs Attributes, n *html.Node) (keep bool) {
 	mustAttrs, release := mustAttrPool.Clone(mustAttrs)
 	defer release()
 	for _, attr := range n.Attr {
@@ -433,7 +530,7 @@ func (*Policy) checkMust(mustAttrs map[AttributeName]AttributeFilter, n *html.No
 		if !ok {
 			continue
 		}
-		if mflt == nil || mflt(attr.Val) {
+		if mflt != nil && mflt(attr.Val) {
 			delete(mustAttrs, key) // Passed the check
 			continue
 		}
@@ -449,7 +546,7 @@ func (p *Policy) applyModifiers(globModif []AttributeModifier, tagName string, n
 		}
 		mod(tagName, &n.Attr)
 	}
-	mods, ok := p.ModifyAttributes[tagName]
+	mods, ok := p.modifyAttributes[tagName]
 	if ok {
 		for _, mod := range mods {
 			if mod == nil {
@@ -482,7 +579,7 @@ func (p *Policy) dedupeAttributes(n *html.Node) {
 	})
 }
 
-func (p *Policy) filterAttributes(n *html.Node, uris URIs, tagName string, globAllow, allowAttrs, mustAttrs map[AttributeName]AttributeFilter) {
+func (p *Policy) filterAttributes(n *html.Node, uris URIs, tagName string, globAllow, allowAttrs, mustAttrs Attributes) {
 	seen, release := seenPool.Get()
 	defer release()
 	filterAttributes(n, func(_ *html.Node, attr html.Attribute) (keep bool) {
@@ -499,18 +596,18 @@ func (p *Policy) filterAttributes(n *html.Node, uris URIs, tagName string, globA
 		aFlt, inAllow := allowAttrs[key]
 		mFlt, inMust := mustAttrs[key]
 		if inAllow || inMust {
-			if inAllow && aFlt != nil && !aFlt(attr.Val) {
+			if inAllow && (aFlt == nil || !aFlt(attr.Val)) {
 				return false
 			}
-			if inMust && mFlt != nil && !mFlt(attr.Val) {
+			if inMust && (mFlt == nil || !mFlt(attr.Val)) {
 				return false
 			}
 			return true
 		}
 		if gFlt, inGlob := globAllow[key]; inGlob {
-			return gFlt == nil || gFlt(attr.Val)
+			return gFlt != nil && gFlt(attr.Val)
 		}
-		if p.Style != nil && attr.Namespace == "" && attr.Key == "style" {
+		if p.style != nil && attr.Namespace == "" && attr.Key == "style" {
 			return true
 		}
 		return false

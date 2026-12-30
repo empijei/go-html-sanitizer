@@ -41,15 +41,19 @@ func FuzzDynamicPolicyAllowlist(f *testing.F) {
 	f.Add(uint64(0x55555555), uint64(0xaaaaaaaa), uint8(31), `<svg><style><img src=x onerror=alert(1)></style></svg><div onclick=alert(1)>ok</div>`)
 
 	f.Fuzz(func(t *testing.T, tagBits uint64, attrBits uint64, flags uint8, htmlIn string) {
-		p, opts := buildDynamicPolicy(tagBits, attrBits, flags)
+		b, opts := buildDynamicPolicy(tagBits, attrBits, flags)
+		p, err := b.Build()
+		if err != nil {
+			t.Fatalf("failed to build dynamic policy: %v", err)
+		}
 
 		out := sanitizeChecked(t, p, htmlIn)
-		verifySanitized(t, p, htmlIn, out, opts)
+		verifySanitized(t, b, htmlIn, out, opts)
 	})
 }
 
-func buildDynamicPolicy(tagBits uint64, attrBits uint64, flags uint8) (*sanitize.Policy, oracleOptions) {
-	p := &sanitize.Policy{
+func buildDynamicPolicy(tagBits uint64, attrBits uint64, flags uint8) (*sanitize.PolicyBuilder, oracleOptions) {
+	b := &sanitize.PolicyBuilder{
 		Allow:            sanitize.Filter{},
 		Must:             sanitize.Filter{},
 		ModifyAttributes: sanitize.Modifier{},
@@ -72,14 +76,14 @@ func buildDynamicPolicy(tagBits uint64, attrBits uint64, flags uint8) (*sanitize
 				return parsed.Host != ""
 			}
 		}
-		p.URIs = u
+		b.URIs = u
 	}
 
 	for i, tag := range dynamicPolicyTagPool {
 		if (tagBits>>uint(i))&1 == 0 {
 			continue
 		}
-		amap := map[sanitize.AttributeName]sanitize.AttributeFilter{}
+		amap := sanitize.Attributes{}
 		for j, aName := range dynamicPolicySafeAttrPool {
 			if (attrBits>>uint((i+j)%32))&1 == 0 {
 				continue
@@ -90,11 +94,11 @@ func buildDynamicPolicy(tagBits uint64, attrBits uint64, flags uint8) (*sanitize
 			}
 			amap[aName] = safeFilterForAttr(aName)
 		}
-		p.Allow[tag] = amap
+		b.Allow[tag] = amap
 	}
 
 	if enableGlobalAttrs {
-		p.Allow[sanitize.AllTags] = map[sanitize.AttributeName]sanitize.AttributeFilter{
+		b.Allow[sanitize.AllTags] = sanitize.Attributes{
 			"dir":   attr.Dir,
 			"lang":  attr.Lang,
 			"id":    attr.ID,
@@ -106,14 +110,14 @@ func buildDynamicPolicy(tagBits uint64, attrBits uint64, flags uint8) (*sanitize
 		// Always populate Must for "a" and "img" even if absent from Allow,
 		// verifying that Must acts strictly as a constraint and never
 		// implicitly allows tags.
-		p.Must["a"] = map[sanitize.AttributeName]sanitize.AttributeFilter{"href": nil}
-		p.Must["img"] = map[sanitize.AttributeName]sanitize.AttributeFilter{"src": nil}
+		b.Must["a"] = sanitize.Attributes{"href": sanitize.AnyValue}
+		b.Must["img"] = sanitize.Attributes{"src": sanitize.AnyValue}
 	}
 
 	if enableRemoveExtra {
 		// Remove overrides Allow even if tag is in Allow/Must.
-		p.Remove["blockquote"] = " "
-		p.Remove["table"] = ""
+		b.Remove["blockquote"] = " "
+		b.Remove["table"] = ""
 	}
 
 	opts := oracleOptions{
@@ -122,19 +126,19 @@ func buildDynamicPolicy(tagBits uint64, attrBits uint64, flags uint8) (*sanitize
 	}
 
 	if enableModifiers {
-		policies.AddAttributeCrossOrigin(p)
-		policies.AddAttributeRel(p)
-		policies.AddAttributeTarget(p)
-		if allowIframe, ok := p.Allow["iframe"]; ok {
+		policies.AddAttributeCrossOrigin(b)
+		policies.AddAttributeRel(b)
+		policies.AddAttributeTarget(b)
+		if allowIframe, ok := b.Allow["iframe"]; ok {
 			// Ensure sandbox attribute is allowed so the modifier's value survives filtering.
-			allowIframe["sandbox"] = nil
-			policies.AddIFrameSandbox(p, policies.SandboxAllowForms)
+			allowIframe["sandbox"] = sanitize.AnyValue
+			policies.AddIFrameSandbox(b, policies.SandboxAllowForms)
 			sbx := string(policies.SandboxAllowForms)
 			opts.expectedIframeSandbox = &sbx
 		}
 	}
 
-	return p, opts
+	return b, opts
 }
 
 func safeFilterForAttr(name string) sanitize.AttributeFilter {
@@ -160,6 +164,6 @@ func safeFilterForAttr(name string) sanitize.AttributeFilter {
 	case "open":
 		return attr.Open
 	default:
-		return nil
+		return sanitize.AnyValue
 	}
 }

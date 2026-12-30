@@ -14,6 +14,11 @@ import (
 	"github.com/microcosm-cc/bluemonday"
 )
 
+func mustBuild(t *testing.T, b *sanitize.PolicyBuilder) *sanitize.Policy {
+	t.Helper()
+	return tst.Do(b.Build())(t)
+}
+
 var inMisc = `<div id="main-content" onclick="stealSessionCookies()">
   <b>This is safe bold text</b><br>
   
@@ -57,9 +62,19 @@ var inMisc = `<div id="main-content" onclick="stealSessionCookies()">
   </custom-element>
 </div>`
 
+func TestBase(t *testing.T) {
+	tst.Go(t)
+	b := policies.Base()
+	b.Allow["a"] = sanitize.Attributes{"href": sanitize.AnyValue}
+	p := mustBuild(t, b)
+	// Base discards script/style/template subtrees and validates URIs out of the box.
+	got := p.SanitizeString(`<script>secret()</script><style>body{}</style><template><a href="https://evil.com">x</a></template><a href="javascript:void(0)">bad</a><a href="https://example.com">ok</a>`)
+	tst.Is(`<a>bad</a><a href="https://example.com">ok</a>`, got, t)
+}
+
 func TestUGC(t *testing.T) {
 	tst.Go(t)
-	ugcp := policies.UserGeneratedContent()
+	ugcp := mustBuild(t, policies.UserGeneratedContent())
 	got := ugcp.SanitizeString(inMisc)
 	want := `<div id="user-content-main-content">
 <b>This is safe bold text</b><br/>
@@ -88,9 +103,10 @@ Text inside an unknown, unallowed tag.
 
 func TestUGCGeneratedPayloads(t *testing.T) {
 	tst.Go(t)
-	ugcp := policies.UserGeneratedContent()
-	ugcp.ModifyAttributes = nil
-	ugcp.Must = nil
+	b := policies.UserGeneratedContent()
+	b.ModifyAttributes = nil
+	b.Must = nil
+	ugcp := mustBuild(t, b)
 
 	t.Run("simple onerror", func(t *testing.T) {
 		got := ugcp.SanitizeString(`<img src=x onerror="alert(1)">`)
@@ -130,7 +146,7 @@ func TestUGCGeneratedPayloads(t *testing.T) {
 
 func TestUGCCriticalRegressions(t *testing.T) {
 	tst.Go(t)
-	ugcp := policies.UserGeneratedContent()
+	ugcp := mustBuild(t, policies.UserGeneratedContent())
 
 	t.Run("duplicate rel attributes cannot bypass rel enforcement", func(t *testing.T) {
 		got := ugcp.SanitizeString(`<a href="https://example.com" rel="opener" rel="x">link</a>`)
@@ -195,7 +211,7 @@ func TestUGCCriticalRegressions(t *testing.T) {
 
 func TestUGCHighRegressions(t *testing.T) {
 	tst.Go(t)
-	ugcp := policies.UserGeneratedContent()
+	ugcp := mustBuild(t, policies.UserGeneratedContent())
 
 	t.Run("protocol-relative and whitespace-padded URLs rejected", func(t *testing.T) {
 		tst.Is(`link`, ugcp.SanitizeString(`<a href="//example.com/path">link</a>`), t)
@@ -215,17 +231,20 @@ func TestUGCHighRegressions(t *testing.T) {
 		tst.Is(want, ugcp.SanitizeString(first), t)
 	})
 
-	t.Run("UserGeneratedContent policies do not share mutable inner maps", func(t *testing.T) {
-		p1 := policies.UserGeneratedContent()
-		p2 := policies.UserGeneratedContent()
+	t.Run("UserGeneratedContent builders do not share mutable inner maps", func(t *testing.T) {
+		b1 := policies.UserGeneratedContent()
+		b2 := policies.UserGeneratedContent()
 
-		// Mutate p1's global and image attribute maps aggressively.
-		p1.Allow[sanitize.AllTags]["data-custom"] = nil
-		p1.Allow["img"]["data-img"] = nil
-		delete(p1.Allow, "a")
-		delete(p1.Allow, "img")
+		// Mutate b1's global and image attribute maps aggressively.
+		b1.Allow[sanitize.AllTags]["data-custom"] = sanitize.AnyValue
+		b1.Allow["img"]["data-img"] = sanitize.AnyValue
+		delete(b1.Allow, "a")
+		delete(b1.Allow, "img")
 
-		// Deleting tags from p1.Allow disables them even though they remain in p1.Must.
+		p1 := mustBuild(t, b1)
+		p2 := mustBuild(t, b2)
+
+		// Deleting tags from b1.Allow disables them even though they remain in b1.Must.
 		tst.Is(`link`, p1.SanitizeString(`<a href="https://example.com">link</a><img src="https://example.com/a.png">`), t)
 
 		// p2 must remain completely unaffected.
@@ -234,16 +253,17 @@ func TestUGCHighRegressions(t *testing.T) {
 	})
 
 	t.Run("modifier helpers auto-allow enforced attributes", func(t *testing.T) {
-		p := &sanitize.Policy{
+		b := &sanitize.PolicyBuilder{
 			Allow: sanitize.Filter{
-				"iframe": {"src": nil, "srcdoc": nil},
-				"video":  {"src": nil},
+				"iframe": {"src": sanitize.AnyValue, "srcdoc": sanitize.AnyValue},
+				"video":  {"src": sanitize.AnyValue},
 			},
 			URIs: policies.NewURIs(),
 		}
 		// Notice "sandbox" and "crossorigin" were not manually added to Allow.
-		policies.AddIFrameSandbox(p, policies.SandboxAllowForms)
-		policies.AddAttributeCrossOrigin(p)
+		policies.AddIFrameSandbox(b, policies.SandboxAllowForms)
+		policies.AddAttributeCrossOrigin(b)
+		p := mustBuild(t, b)
 
 		got := p.SanitizeString(`<iframe src="https://example.com" srcdoc="<b>x</b>"></iframe><video src="https://example.com/v.mp4"></video>`)
 		tst.Is(`<iframe src="https://example.com" sandbox="allow-forms"></iframe><video src="https://example.com/v.mp4" crossorigin="anonymous"></video>`, got, t)
@@ -255,40 +275,44 @@ func TestUGCHighRegressions(t *testing.T) {
 	})
 
 	t.Run("AddIFrameSandbox and AddAttributeCrossOrigin fail closed regardless of call order", func(t *testing.T) {
-		p := &sanitize.Policy{
+		b := &sanitize.PolicyBuilder{
 			Allow: sanitize.Filter{},
 			URIs:  policies.NewURIs(),
 		}
-		// Called BEFORE adding tags to p.Allow.
-		policies.AddIFrameSandbox(p)
-		policies.AddAttributeCrossOrigin(p)
+		// Called BEFORE adding tags to b.Allow.
+		policies.AddIFrameSandbox(b)
+		policies.AddAttributeCrossOrigin(b)
 		// Tags are NOT enabled merely by calling modifier helpers.
-		tst.Is(``, p.SanitizeString(`<iframe src="https://example.com"></iframe><img src="https://example.com/a.png">`), t)
+		pBefore := mustBuild(t, b)
+		tst.Is(``, pBefore.SanitizeString(`<iframe src="https://example.com"></iframe><img src="https://example.com/a.png">`), t)
 
 		// Now enable tags without mentioning "sandbox" or "crossorigin".
-		p.Allow["iframe"] = map[sanitize.AttributeName]sanitize.AttributeFilter{"src": nil}
-		p.Allow["img"] = map[sanitize.AttributeName]sanitize.AttributeFilter{"src": nil}
+		b.Allow["iframe"] = sanitize.Attributes{"src": sanitize.AnyValue}
+		b.Allow["img"] = sanitize.Attributes{"src": sanitize.AnyValue}
+		pAfter := mustBuild(t, b)
 		tst.Is(`<iframe src="https://example.com" sandbox=""></iframe><img src="https://example.com/a.png" crossorigin="anonymous"/>`,
-			p.SanitizeString(`<iframe src="https://example.com"></iframe><img src="https://example.com/a.png">`), t)
+			pAfter.SanitizeString(`<iframe src="https://example.com"></iframe><img src="https://example.com/a.png">`), t)
 
 		// Tightening sandbox when an older sandbox filter already existed must not strip sandbox.
-		p2 := &sanitize.Policy{
+		b2 := &sanitize.PolicyBuilder{
 			Allow: sanitize.Filter{
 				"iframe": {
-					"src":     nil,
+					"src":     sanitize.AnyValue,
 					"sandbox": func(v string) bool { return v == "allow-forms" },
 				},
 			},
 			URIs: policies.NewURIs(),
 		}
-		policies.AddIFrameSandbox(p2)
+		policies.AddIFrameSandbox(b2)
+		p2 := mustBuild(t, b2)
 		tst.Is(`<iframe src="https://example.com" sandbox=""></iframe>`,
 			p2.SanitizeString(`<iframe src="https://example.com" sandbox="allow-forms"></iframe>`), t)
 	})
 
 	t.Run("AddAttributeRel with custom values and AddAttributeTarget on mailto", func(t *testing.T) {
-		p := policies.UserGeneratedContent()
-		policies.AddAttributeRel(p, "custom-rel")
+		b := policies.UserGeneratedContent()
+		policies.AddAttributeRel(b, "custom-rel")
+		p := mustBuild(t, b)
 		tst.Is(`<a href="https://example.com" rel="nofollow noreferrer ugc custom-rel" target="_blank">x</a>`,
 			p.SanitizeString(`<a href="https://example.com" rel="opener">x</a>`), t)
 		// mailto: links must not get target="_blank".
@@ -296,66 +320,70 @@ func TestUGCHighRegressions(t *testing.T) {
 			p.SanitizeString(`<a href="mailto:user@example.com">mail</a>`), t)
 
 		// Space-separated and blank vals must be tokenized and deduplicated cleanly.
-		pSpace := &sanitize.Policy{
-			Allow: sanitize.Filter{"a": {"href": nil}},
+		bSpace := &sanitize.PolicyBuilder{
+			Allow: sanitize.Filter{"a": {"href": sanitize.AnyValue}},
 			URIs:  policies.NewURIs(),
 		}
-		policies.AddAttributeRel(pSpace, "nofollow  custom-tok", "  ", "NOFOLLOW")
+		policies.AddAttributeRel(bSpace, "nofollow  custom-tok", "  ", "NOFOLLOW")
+		pSpace := mustBuild(t, bSpace)
 		tst.Is(`<a href="https://example.com" rel="nofollow custom-tok">x</a>`,
 			pSpace.SanitizeString(`<a href="https://example.com" rel="nofollow">x</a>`), t)
 
 		// Blank-only vals fall back to default rel tokens.
-		pBlank := &sanitize.Policy{
-			Allow: sanitize.Filter{"a": {"href": nil}},
+		bBlank := &sanitize.PolicyBuilder{
+			Allow: sanitize.Filter{"a": {"href": sanitize.AnyValue}},
 			URIs:  policies.NewURIs(),
 		}
-		policies.AddAttributeRel(pBlank, "", "   ")
+		policies.AddAttributeRel(bBlank, "", "   ")
+		pBlank := mustBuild(t, bBlank)
 		tst.Is(`<a href="https://example.com" rel="nofollow noreferrer ugc">x</a>`,
 			pBlank.SanitizeString(`<a href="https://example.com">x</a>`), t)
 
-		// Cloned policy must not read or race with original policy's maps during Sanitize.
+		// Built policy must not read or race with original builder's maps during Sanitize.
 		base := policies.UserGeneratedContent()
-		clone := base.Clone()
+		built := mustBuild(t, base)
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			for range 100 {
-				base.Allow["a"]["rel"] = nil
+				base.Allow["a"]["rel"] = sanitize.AnyValue
 				delete(base.Allow["a"], "rel")
 			}
 		}()
 		for range 100 {
-			got := clone.SanitizeString(`<a href="https://example.com" rel="external opener">x</a>`)
+			got := built.SanitizeString(`<a href="https://example.com" rel="external opener">x</a>`)
 			tst.Is(`<a href="https://example.com" rel="external nofollow noreferrer ugc" target="_blank">x</a>`, got, t)
 		}
 		<-done
 	})
 
 	t.Run("PrefixIDs covers all DOM-clobbering name tags and underscore prefixes", func(t *testing.T) {
-		p := &sanitize.Policy{
+		b := &sanitize.PolicyBuilder{
 			Allow: sanitize.Filter{
-				"a":      {"name": nil},
-				"img":    {"src": nil, "name": nil},
-				"form":   {"name": nil},
-				"iframe": {"src": nil, "name": nil},
-				"object": {"name": nil},
-				"embed":  {"name": nil},
+				"a":      {"name": sanitize.AnyValue},
+				"img":    {"src": sanitize.AnyValue, "name": sanitize.AnyValue},
+				"form":   {"name": sanitize.AnyValue},
+				"iframe": {"src": sanitize.AnyValue, "name": sanitize.AnyValue},
+				"object": {"name": sanitize.AnyValue},
+				"embed":  {"name": sanitize.AnyValue},
 			},
 			URIs: policies.NewURIs(),
 		}
-		policies.PrefixIDs(p, "uc_")
+		policies.PrefixIDs(b, "uc_")
+		p := mustBuild(t, b)
 		got := p.SanitizeString(`<a name="loc">a</a><img src="https://example.com/a.png" name="cookie"><form name="f"></form><iframe src="https://example.com" name="fr"></iframe><object name="o"></object><embed name="e">`)
 		tst.Is(`<a name="uc_loc">a</a><img src="https://example.com/a.png" name="uc_cookie"/><form name="uc_f"></form><iframe src="https://example.com" name="uc_fr"></iframe><object name="uc_o"></object><embed name="uc_e"/>`, got, t)
 
 		// Underscore prefix must remain compatible with UserGeneratedContent map.name and td.headers.
-		u := policies.UserGeneratedContent()
-		u.ModifyAttributes = nil
-		policies.PrefixIDs(u, "uc_")
+		ub := policies.UserGeneratedContent()
+		ub.ModifyAttributes = nil
+		policies.PrefixIDs(ub, "uc_")
+		u := mustBuild(t, ub)
 		got = u.SanitizeString(`<map name="m1"></map><table><tbody><tr><td headers="h1">x</td></tr></tbody></table>`)
 		tst.Is(`<map name="uc_m1"></map><table><tbody><tr><td headers="uc_h1">x</td></tr></tbody></table>`, got, t)
 	})
 
-	t.Run("modifier helpers handle nil policy without panicking", func(t *testing.T) {
+	t.Run("modifier helpers handle nil builder without panicking", func(t *testing.T) {
 		policies.AddIFrameSandbox(nil)
 		policies.AddAttributeCrossOrigin(nil)
 		policies.AddAttributeTarget(nil)
@@ -372,7 +400,7 @@ func TestUGCHighRegressions(t *testing.T) {
 
 	t.Run("Allow* builder functions return fresh independent maps", func(t *testing.T) {
 		a := policies.AllowImages()
-		a["img"]["extra"] = nil
+		a["img"]["extra"] = sanitize.AnyValue
 		b := policies.AllowImages()
 		_, leaked := b["img"]["extra"]
 		tst.Is(false, leaked, t)
@@ -386,7 +414,10 @@ func TestUGCHighRegressions(t *testing.T) {
 }
 
 func BenchmarkUGC_Sanitize(b *testing.B) {
-	ugcp := policies.UserGeneratedContent()
+	ugcp, err := policies.UserGeneratedContent().Build()
+	if err != nil {
+		b.Fatal(err)
+	}
 	in := strings.NewReader(inMisc)
 	b.ResetTimer()
 	for b.Loop() {
@@ -413,17 +444,18 @@ func stripWhitespace(input string) string {
 
 func TestAttributeModifiers(t *testing.T) {
 	tst.Go(t)
-	p := &sanitize.Policy{
-		Allow: map[sanitize.TagName]map[sanitize.AttributeName]sanitize.AttributeFilter{
-			"iframe": {"src": nil, "sandbox": nil},
-			"a":      {"href": nil, "rel": nil, "target": nil},
+	b := &sanitize.PolicyBuilder{
+		Allow: sanitize.Filter{
+			"iframe": {"src": sanitize.AnyValue, "sandbox": sanitize.AnyValue},
+			"a":      {"href": sanitize.AnyValue, "rel": sanitize.AnyValue, "target": sanitize.AnyValue},
 		},
 		URIs: policies.NewURIs(),
 	}
 
-	policies.AddIFrameSandbox(p, policies.SandboxAllowForms)
-	policies.AddAttributeRel(p)
-	policies.AddAttributeTarget(p)
+	policies.AddIFrameSandbox(b, policies.SandboxAllowForms)
+	policies.AddAttributeRel(b)
+	policies.AddAttributeTarget(b)
+	p := mustBuild(t, b)
 
 	in := `<a href="https://trusted.dev/1" rel="custom noopener noreferrer">text</a>
 <a href="https://trusted.dev/2" target="bad">text</a>
@@ -466,7 +498,10 @@ func BenchmarkReal(b *testing.B) {
 	}
 
 	b.Run("large", func(b *testing.B) {
-		ugcp := policies.UserGeneratedContent()
+		ugcp, err := policies.UserGeneratedContent().Build()
+		if err != nil {
+			b.Fatal(err)
+		}
 		realBenchmark(b, func(in io.Reader) {
 			_ = ugcp.Sanitize(io.Discard, in)
 		}, massiveHTML)
@@ -480,7 +515,10 @@ func BenchmarkReal(b *testing.B) {
 	})
 
 	b.Run("medium", func(b *testing.B) {
-		ugcp := policies.UserGeneratedContent()
+		ugcp, err := policies.UserGeneratedContent().Build()
+		if err != nil {
+			b.Fatal(err)
+		}
 		realBenchmark(b, func(in io.Reader) {
 			_ = ugcp.Sanitize(io.Discard, in)
 		}, mediumHTML)
@@ -494,7 +532,10 @@ func BenchmarkReal(b *testing.B) {
 	})
 
 	b.Run("small", func(b *testing.B) {
-		ugcp := policies.UserGeneratedContent()
+		ugcp, err := policies.UserGeneratedContent().Build()
+		if err != nil {
+			b.Fatal(err)
+		}
 		realBenchmark(b, func(in io.Reader) {
 			_ = ugcp.Sanitize(io.Discard, in)
 		}, smallHTML)

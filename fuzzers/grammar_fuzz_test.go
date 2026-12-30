@@ -279,20 +279,20 @@ func caseMutate(s string, mask byte) string {
 	return sb.String()
 }
 
-var grammarRichPolicy, grammarRichSandbox = func() (*sanitize.Policy, string) {
-	p := policies.UserGeneratedContent()
+var grammarRichBuilder, grammarRichPolicy, grammarRichSandbox = func() (*sanitize.PolicyBuilder, *sanitize.Policy, string) {
+	b := policies.UserGeneratedContent()
 	// Also allow sandboxed iframe (without allow-scripts!) and strict style attributes.
-	p.Allow["iframe"] = map[sanitize.AttributeName]sanitize.AttributeFilter{
-		"src":     nil,
-		"sandbox": nil,
+	b.Allow["iframe"] = sanitize.Attributes{
+		"src":     sanitize.AnyValue,
+		"sandbox": sanitize.AnyValue,
 		"width":   match.Integer().Matcher(),
 		"height":  match.Integer().Matcher(),
 	}
-	policies.AddIFrameSandbox(p, policies.SandboxAllowForms)
+	policies.AddIFrameSandbox(b, policies.SandboxAllowForms)
 
 	safeColor := match.WordsToLower("red", "green", "blue", "black", "white").Matcher()
 	safeSize := match.Combine(match.IntegerBetween(8, 72), match.Exact("px")).Matcher()
-	p.Style = func(_ sanitize.TagName, st sanitize.StyleToken) bool {
+	b.Style = func(_ sanitize.TagName, st sanitize.StyleToken) bool {
 		if st.Important {
 			return false
 		}
@@ -304,7 +304,7 @@ var grammarRichPolicy, grammarRichSandbox = func() (*sanitize.Policy, string) {
 		}
 		return false
 	}
-	return p, string(policies.SandboxAllowForms)
+	return b, mustBuildFuzz(b), string(policies.SandboxAllowForms)
 }()
 
 // FuzzGrammarGuidedHTML uses a structure-aware grammar generator driven by the
@@ -338,17 +338,17 @@ func FuzzGrammarGuidedHTML(f *testing.F) {
 
 		// 1. UserGeneratedContent policy
 		ugcOut := sanitizeChecked(t, ugcPolicy, doc)
-		verifySanitized(t, ugcPolicy, doc, ugcOut, ugcOpts)
-		verifyHostContainerIsolation(t, ugcPolicy, doc, ugcOut, "div", ugcOpts)
+		verifySanitized(t, ugcBuilder, doc, ugcOut, ugcOpts)
+		verifyHostContainerIsolation(t, ugcBuilder, doc, ugcOut, "div", ugcOpts)
 		verifyUGCHardeningAttrs(t, doc, ugcOut)
 
 		// 2. Strict policy
 		strictOut := sanitizeChecked(t, strictPolicy, doc)
-		verifySanitized(t, strictPolicy, doc, strictOut, strictOpts)
+		verifySanitized(t, strictBuilder, doc, strictOut, strictOpts)
 
 		// 3. Rich custom policy (sandboxed iframe + strict style allowlist)
 		richOut := sanitizeChecked(t, grammarRichPolicy, doc)
-		verifySanitized(t, grammarRichPolicy, doc, richOut, richOpts)
-		verifyHostContainerIsolation(t, grammarRichPolicy, doc, richOut, "div", richOpts)
+		verifySanitized(t, grammarRichBuilder, doc, richOut, richOpts)
+		verifyHostContainerIsolation(t, grammarRichBuilder, doc, richOut, "div", richOpts)
 	})
 }

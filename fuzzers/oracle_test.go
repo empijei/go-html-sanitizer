@@ -184,6 +184,14 @@ var tagURIAttributes = map[string]map[string]bool{
 	"tfoot":      {"background": true},
 }
 
+func mustBuildFuzz(b *sanitize.PolicyBuilder) *sanitize.Policy {
+	p, err := b.Build()
+	if err != nil {
+		panic(fmt.Sprintf("failed to build fuzz policy: %v", err))
+	}
+	return p
+}
+
 // sanitizeChecked runs SanitizeInspect, verifies no I/O error or panic occurs,
 // and verifies fail-closed behavior (if an internal sanitizer error occurs,
 // the output must be strictly empty so partial/unsanitized HTML never leaks).
@@ -204,11 +212,11 @@ func sanitizeChecked(t *testing.T, p *sanitize.Policy, in string) string {
 }
 
 // verifySanitized runs the complete multi-layer security oracle against the
-// sanitized output of policy p on rawInput.
-func verifySanitized(t *testing.T, p *sanitize.Policy, rawInput, sanitized string, opts oracleOptions) {
+// sanitized output of policy builder b on rawInput.
+func verifySanitized(t *testing.T, b *sanitize.PolicyBuilder, rawInput, sanitized string, opts oracleOptions) {
 	t.Helper()
 
-	spec := compilePolicySpec(p)
+	spec := compilePolicySpec(b)
 
 	// 1. Tokenizer-level verification on the raw serialized output.
 	verifyTokens(t, spec, rawInput, sanitized, opts)
@@ -276,9 +284,9 @@ func verifySanitized(t *testing.T, p *sanitize.Policy, rawInput, sanitized strin
 // verifyHostContainerIsolation verifies that embedding sanitized output inside
 // a host container (e.g., <div id="fuzz-host-boundary">...</div>) cannot break
 // out of the container to inject sibling elements or scripts.
-func verifyHostContainerIsolation(t *testing.T, p *sanitize.Policy, rawInput, sanitized, containerTag string, opts oracleOptions) {
+func verifyHostContainerIsolation(t *testing.T, b *sanitize.PolicyBuilder, rawInput, sanitized, containerTag string, opts oracleOptions) {
 	t.Helper()
-	spec := compilePolicySpec(p)
+	spec := compilePolicySpec(b)
 
 	const boundaryID = "fuzz-host-boundary"
 	var wrapped string
@@ -365,7 +373,7 @@ type policySpec struct {
 	mustAttr    map[string]map[string]bool
 }
 
-func compilePolicySpec(p *sanitize.Policy) *policySpec {
+func compilePolicySpec(b *sanitize.PolicyBuilder) *policySpec {
 	s := &policySpec{
 		allowedTags: make(map[string]bool),
 		removedTags: make(map[string]bool),
@@ -373,10 +381,10 @@ func compilePolicySpec(p *sanitize.Policy) *policySpec {
 		globalAttr:  make(map[string]bool),
 		mustAttr:    make(map[string]map[string]bool),
 	}
-	for tag := range p.Remove {
+	for tag := range b.Remove {
 		s.removedTags[tag] = true
 	}
-	for tag, attrs := range p.Allow {
+	for tag, attrs := range b.Allow {
 		if tag == sanitize.AllTags {
 			for a := range attrs {
 				s.globalAttr[a] = true
@@ -394,7 +402,7 @@ func compilePolicySpec(p *sanitize.Policy) *policySpec {
 			s.allowedAttr[tag][a] = true
 		}
 	}
-	for tag, attrs := range p.Must {
+	for tag, attrs := range b.Must {
 		if tag == sanitize.AllTags {
 			continue
 		}
@@ -412,7 +420,7 @@ func compilePolicySpec(p *sanitize.Policy) *policySpec {
 			s.mustAttr[tag][a] = true
 		}
 	}
-	if p.Style != nil {
+	if b.Style != nil {
 		s.globalAttr["style"] = true
 	}
 	return s

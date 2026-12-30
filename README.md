@@ -70,14 +70,21 @@ The simplest way to use it is to leverage the builtin policies.
 ```go
 import "github.com/empijei/go-html-sanitizer/policies"
 
-// The UserGeneratedContent policy comes with generally safe allowlists such as
-// text formatting, table, images, but it will block all scripts, event handlers,
-// dangerous tags and styles.
+// The UserGeneratedContent builder comes with generally safe allowlists such as
+// text formatting, tables, and images, while blocking scripts, event handlers,
+// dangerous tags, and inline styles.
 //
-// It can be further modified if needed and it's safe for concurrent use.
-var ugcp = policies.UserGeneratedContent()
+// Customize the builder as needed, then call Build() to obtain an immutable,
+// concurrency-safe Policy.
+var ugcp = func() *sanitize.Policy {
+	p, err := policies.UserGeneratedContent().Build()
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
 
-func Sanitize(untrusted string)(trusted string){
+func Sanitize(untrusted string) (trusted string) {
 	return ugcp.SanitizeString(untrusted)
 }
 ```
@@ -94,95 +101,93 @@ Example user-generated content policy effects:
 
 ### Strict Mode
 
-The empty policy is the safest policy, and it blocks all tags and all markup:
+The zero-value `Policy` (or `policies.Strict().Build()`) is the strictest policy, blocking all tags and markup:
 
 ```go
 import "github.com/empijei/go-html-sanitizer/sanitize"
 
-var policy = &sanitize.Policy{
-    // Nothing is allowed
-}
+var policy = &sanitize.Policy{} // Nothing is allowed
 
-func Example(){
-	got := policy.SanitizeString(`prefix <a href="javascript:void(0)">link text</a>`+
-     ` suffix<!--comment-->`)
-    fmt.Println(got) // prefix link text suffix
+func Example() {
+	got := policy.SanitizeString(`prefix <a href="javascript:void(0)">link text</a>` +
+		` suffix<!--comment-->`)
+	fmt.Println(got) // prefix link text suffix
 }
 ```
 
 ### Custom Policies
 
-Advanced users might specify very expressive policies via the available API, which supports:
+Start custom policies from `policies.Base()` (which pre-configures safe URI validation and `policies.DefaultRemove()`), configure `Allow`, `Must`, `Style`, and `ModifyAttributes`, and call `Build()` to compile an immutable `*sanitize.Policy`:
 
-- custom URI sanitizers
-- `style` attributes tokenization and allowlisting
-- attribute list modifiers
-- tag removers and replacers
-- strict allowlists for tags that must appear with specific attributes
+- Use `sanitize.NoAttributes` to allow a tag with no attributes.
+- Use `sanitize.AnyValue` to allow any value for an attribute (subject to `URIs` checks); `Build()` rejects `nil` `AttributeFilter` entries so omitted filters never fail open.
+- Use `sanitize.Attributes` as a shorthand for `map[sanitize.AttributeName]sanitize.AttributeFilter`.
 
 ```go
-import "github.com/empijei/go-html-sanitizer/sanitize"
+import (
+	"github.com/empijei/go-html-sanitizer/policies"
+	"github.com/empijei/go-html-sanitizer/sanitize"
+	"golang.org/x/net/html"
+)
 
-var policy = &sanitize.Policy{
-	Allow: sanitize.Filter{
-		"a": { // Allow "a"
-			"rel": nil, // Optionally allow "a.rel".
-		},
-	},
-	Must: sanitize.Filter{
-		"a": {
-            "href": nil, // Require "a.href" on allowed "a" tags.
-        },
-	},
-	URIs: policies.NewURIs(), // Allow safe URIs
-	ModifyAttributes: sanitize.Modifier{
-		"a": {func(_ string, attrs *[]html.Attribute) {
+func buildPolicy() (*sanitize.Policy, error) {
+	b := policies.Base()
+	b.Allow["b"] = sanitize.NoAttributes
+	b.Allow["a"] = sanitize.Attributes{
+		"rel": sanitize.AnyValue, // Optionally allow "a.rel".
+	}
+	b.Must["a"] = sanitize.Attributes{
+		"href": sanitize.AnyValue, // Require "a.href" on allowed "a" tags.
+	}
+	b.ModifyAttributes["a"] = []sanitize.AttributeModifier{
+		func(_ string, attrs *[]html.Attribute) {
 			// Always set a.rel to nofollow (replacing any user-supplied rel).
 			sanitize.SetAttribute(attrs, "rel", "nofollow")
-		}},
-	},
-	Remove: policies.DefaultRemove(), // Discard script, style, template, foreign subtrees, etc.
+		},
+	}
+	return b.Build()
 }
 
-func Example(){
+func Example() {
+	policy, err := buildPolicy()
+	if err != nil {
+		panic(err)
+	}
 	got := policy.SanitizeString(`prefix <a href="/foo">link text</a> suffix`)
-    fmt.Println(got) // prefix <a href="/foo" rel="nofollow">link text</a> suffix
+	fmt.Println(got) // prefix <a href="/foo" rel="nofollow">link text</a> suffix
 }
 ```
 
-Please see the full policy documentation [on pkg.go.dev](https://pkg.go.dev/github.com/empijei/go-html-sanitizer/sanitize#Policy).
+Please see the full policy documentation [on pkg.go.dev](https://pkg.go.dev/github.com/empijei/go-html-sanitizer/sanitize#PolicyBuilder).
 
 ## Advanced Features
 
 ### Style Attribute Sanitization
 
-This library provides a first-class `Policy.Style` filter (as well as the `StyleAttribute` modifier) that tokenizes CSS and allows fine-grained filtering on both property names and expressions without putting `"style": nil` in `Policy.Allow`:
+`PolicyBuilder.Style` tokenizes inline CSS and allows fine-grained filtering on both property names and expressions without adding `"style"` to `Allow`:
 
 ```go
 safeColor := match.WordsToLower("red", "green", "blue", "black", "white").Matcher()
-safeSize := match.Combine(match.IntegerBetween(8, 72), match.Exact("px")).Matcher()
+safeSize := match.Combine(match.NonNegativeIntBetween(8, 72), match.Exact("px")).Matcher()
 
-p := &sanitize.Policy{
-	Allow: sanitize.Filter{
-		"span": nil,
-	},
-	Style: func(tag sanitize.TagName, style sanitize.StyleToken) (keep bool) {
-		if style.Important {
-			return false // Disallow !important
-		}
-		switch style.Property {
-		case "color":
-			return safeColor(style.Expression)
-		case "font-size":
-			return safeSize(style.Expression)
-		}
-		return false
-	},
-	Remove: policies.DefaultRemove(),
+b := policies.Base()
+b.Allow["span"] = sanitize.NoAttributes
+b.Style = func(tag sanitize.TagName, style sanitize.StyleToken) (keep bool) {
+	if style.Important {
+		return false // Disallow !important
+	}
+	switch style.Property {
+	case "color":
+		return safeColor(style.Expression)
+	case "font-size":
+		return safeSize(style.Expression)
+	}
+	return false
 }
+policy, err := b.Build()
 ```
 
-Always validate `style.Expression` in addition to `style.Property` to prevent UI redressing, clickjacking overlays, or rendering DoS. Please see the full policy documentation [on pkg.go.dev](https://pkg.go.dev/github.com/empijei/go-html-sanitizer/sanitize#Policy).
+Always validate `style.Expression` in addition to `style.Property` to prevent UI redressing, clickjacking overlays, or rendering DoS. Please see the full policy documentation [on pkg.go.dev](https://pkg.go.dev/github.com/empijei/go-html-sanitizer/sanitize#PolicyBuilder).
 
 ### Inspection and Error Handling
 

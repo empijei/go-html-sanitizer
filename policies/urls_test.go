@@ -104,6 +104,19 @@ func TestURIsValid(t *testing.T) {
 	tst.Is(true, ok, t)
 	tst.Is(false, fn("https://example.com"), t)
 	tst.Is(false, nilURIs.validSet("https://example.com/a.png 1x"), t)
+	tst.Be(nilURIs.Clone() == nil, t)
+	tst.Be(nilURIs.CloneURIs() == nil, t)
+
+	// Clone must deep-copy AllowSchemes and BlockRelative independently.
+	orig := NewURIs()
+	cloned := orig.Clone()
+	cloned.BlockRelative = true
+	cloned.AllowSchemes["http"] = nil
+	tst.Is(false, orig.BlockRelative, t)
+	_, origHasHTTP := orig.AllowSchemes["http"]
+	tst.Is(false, origHasHTTP, t)
+	tst.Is(true, cloned.valid("http://example.com"), t)
+	tst.Is(false, orig.valid("http://example.com"), t)
 
 	u.BlockRelative = true
 	tst.Is(false, u.valid("/relative/path"), t)

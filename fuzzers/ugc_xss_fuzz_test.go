@@ -10,8 +10,10 @@ import (
 )
 
 var (
-	ugcPolicy    = policies.UserGeneratedContent()
-	strictPolicy = policies.Strict()
+	ugcBuilder    = policies.UserGeneratedContent()
+	ugcPolicy     = mustBuildFuzz(ugcBuilder)
+	strictBuilder = policies.Strict()
+	strictPolicy  = mustBuildFuzz(strictBuilder)
 )
 
 // FuzzUGCNoXSS fuzzes policies.UserGeneratedContent with arbitrary HTML inputs
@@ -30,13 +32,13 @@ func FuzzUGCNoXSS(f *testing.F) {
 	f.Fuzz(func(t *testing.T, in string) {
 		out := sanitizeChecked(t, ugcPolicy, in)
 
-		verifySanitized(t, ugcPolicy, in, out, opts)
-		verifyHostContainerIsolation(t, ugcPolicy, in, out, "div", opts)
+		verifySanitized(t, ugcBuilder, in, out, opts)
+		verifyHostContainerIsolation(t, ugcBuilder, in, out, "div", opts)
 		verifyUGCHardeningAttrs(t, in, out)
 
 		// Second pass must also satisfy every security invariant.
 		out2 := sanitizeChecked(t, ugcPolicy, out)
-		verifySanitized(t, ugcPolicy, in, out2, opts)
+		verifySanitized(t, ugcBuilder, in, out2, opts)
 		verifyUGCHardeningAttrs(t, in, out2)
 	})
 }
@@ -94,11 +96,11 @@ func FuzzStrictNoMarkup(f *testing.F) {
 	f.Fuzz(func(t *testing.T, in string) {
 		out := sanitizeChecked(t, strictPolicy, in)
 
-		verifySanitized(t, strictPolicy, in, out, opts)
-		verifyHostContainerIsolation(t, strictPolicy, in, out, "div", opts)
-		verifyHostContainerIsolation(t, strictPolicy, in, out, "td", opts)
+		verifySanitized(t, strictBuilder, in, out, opts)
+		verifyHostContainerIsolation(t, strictBuilder, in, out, "div", opts)
+		verifyHostContainerIsolation(t, strictBuilder, in, out, "td", opts)
 
 		out2 := sanitizeChecked(t, strictPolicy, out)
-		verifySanitized(t, strictPolicy, in, out2, opts)
+		verifySanitized(t, strictBuilder, in, out2, opts)
 	})
 }

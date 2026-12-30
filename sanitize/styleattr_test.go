@@ -50,20 +50,15 @@ monospace`},
 		}
 		tst.Is(want, got, t)
 	})
-	t.Run("unsafe expressions blocked by StyleAttribute even with name-only filter", func(t *testing.T) {
-		p := &Policy{
+	t.Run("unsafe expressions blocked by Style even with name-only filter", func(t *testing.T) {
+		p := tst.Do((&PolicyBuilder{
 			Allow: Filter{
-				"span":  nil,
-				AllTags: {"style": nil},
+				"span": NoAttributes,
 			},
-			ModifyAttributes: Modifier{
-				AllTags: {
-					StyleAttribute(func(_ TagName, tok StyleToken) bool {
-						return tok.Property == "color" || tok.Property == "background" || tok.Property == "behavior"
-					}),
-				},
+			Style: func(_ TagName, tok StyleToken) bool {
+				return tok.Property == "color" || tok.Property == "background" || tok.Property == "behavior"
 			},
-		}
+		}).Build())(t)
 		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="color: url(https://example.com/a)">x</span>`), t)
 		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="color: expression(1)">x</span>`), t)
 		tst.Is(`<span>x</span>`, p.SanitizeString(`<span style="background: image-set(x)">x</span>`), t)
@@ -76,10 +71,10 @@ monospace`},
 		tst.Is(`<span style="color: red">x</span>`, p.SanitizeString(`<span style="color: red">x</span>`), t)
 
 		// Legacy dangerous properties must also be blocked even if accepted by filter.
-		pLegacy := &Policy{
-			Allow: Filter{"span": nil},
+		pLegacy := tst.Do((&PolicyBuilder{
+			Allow: Filter{"span": NoAttributes},
 			Style: func(_ TagName, _ StyleToken) bool { return true },
-		}
+		}).Build())(t)
 		tst.Is(`<span>x</span>`, pLegacy.SanitizeString(`<span style="-ms-behavior: x; binding: y; -o-link: z; -o-link-source: w">x</span>`), t)
 	})
 
