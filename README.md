@@ -1,6 +1,11 @@
 # Go HTML Sanitizer
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/empijei/go-html-sanitizer.svg)](https://pkg.go.dev/github.com/empijei/go-html-sanitizer)
+[![Go Version](https://empijei.github.io/go-html-sanitizer/badges/go-version.svg)](https://github.com/empijei/go-html-sanitizer/blob/main/go.mod)
+[![CI](https://github.com/empijei/go-html-sanitizer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/empijei/go-html-sanitizer/actions/workflows/ci.yml)
+[![Lint](https://github.com/empijei/go-html-sanitizer/actions/workflows/lint.yml/badge.svg?branch=main)](https://github.com/empijei/go-html-sanitizer/actions/workflows/lint.yml)
+[![Coverage](https://empijei.github.io/go-html-sanitizer/badges/coverage.svg)](https://empijei.github.io/go-html-sanitizer/badges/coverage.html)
+[![License](https://empijei.github.io/go-html-sanitizer/badges/license.svg)](https://github.com/empijei/go-html-sanitizer/blob/main/LICENSE)
 
 A DOM-based HTML sanitizer for Go. Parse untrusted HTML into a DOM tree, apply an
 allowlist policy, and render balanced, canonical markup safe to embed in a `<body>`

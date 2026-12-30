@@ -4,6 +4,7 @@ on:
   push:
     branches: ["main"]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -25,10 +26,23 @@ jobs:
           go-version: ${{ matrix.go }}
 
       - name: Test root module
+        if: matrix.go != '1.27.x'
         run: go test -race -count=1 ./...
+
+      - name: Test root module with coverage
+        if: matrix.go == '1.27.x'
+        run: |
+          COVERPKGS=$(go list ./... | grep -v '/internal/testutil$' | grep -v '/internal/fuzzers$' | paste -sd, -)
+          go test -race -count=1 -coverpkg="$COVERPKGS" -coverprofile=coverage.out ./...
+
+      - name: Test badge generator
+        run: go test -count=1 ./.github/scripts/genbadges
 
       - name: Vet root module
         run: go vet ./...
+
+      - name: Vet badge generator
+        run: go vet ./.github/scripts/genbadges
 
       - name: Build 32-bit library packages
         run: GOOS=linux GOARCH=386 go build ./sanitize ./policies ./match ./match/attr
@@ -42,8 +56,28 @@ jobs:
           go -C playground test -race -count=1 ./...
           GOOS=js GOARCH=wasm go -C playground build -o /dev/null .
 
-  lint:
-    name: Lint
+      - name: Upload coverage artifact
+        if: matrix.go == '1.27.x' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.out
+          retention-days: 1
+
+  pages:
+    name: Deploy Pages & Badges
+    needs: test
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -52,7 +86,40 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version-file: playground/go.mod
 
-      - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v7
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Download coverage artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: coverage
+          path: .
+
+      - name: Build static WASM playground
+        run: |
+          mkdir -p _site
+          touch _site/.nojekyll
+          cp playground/index.html playground/app.js playground/worker.js playground/favicon.svg _site/
+          GOROOT="$(go env GOROOT)"
+          if [ -f "$GOROOT/lib/wasm/wasm_exec.js" ]; then
+            cp "$GOROOT/lib/wasm/wasm_exec.js" _site/
+          else
+            cp "$GOROOT/misc/wasm/wasm_exec.js" _site/
+          fi
+          GOOS=js GOARCH=wasm go -C playground build -trimpath -ldflags="-s -w" -o ../_site/playground.wasm .
+
+      - name: Generate badges and coverage report
+        run: |
+          go run ./.github/scripts/genbadges -go-mod go.mod -coverage coverage.out -out _site/badges
+          go tool cover -html=coverage.out -o _site/badges/coverage.html
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
