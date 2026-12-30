@@ -4,6 +4,7 @@ package attr
 import (
 	"math"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/empijei/go-html-sanitizer/match"
 )
@@ -29,17 +30,63 @@ func SafeRune(r rune) bool {
 	return true
 }
 
+func isIDRune(r rune) bool {
+	return SafeRune(r) && !unicode.IsSpace(r)
+}
+
+func isNameRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Dash, r) || r == '_'
+}
+
+func isSpaceSeparatedTokenRune(r rune) bool {
+	return isNameRune(r) || unicode.IsSpace(r)
+}
+
+func asciiTable(pred func(rune) bool) [128]bool {
+	var t [128]bool
+	for b := range 128 {
+		t[b] = pred(rune(b))
+	}
+	return t
+}
+
+func matchAllRunes(s string, ascii *[128]bool, fallback func(rune) bool) bool {
+	for i := 0; i < len(s); {
+		b := s[i]
+		if b < utf8.RuneSelf {
+			if !ascii[b] {
+				return false
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if !fallback(r) {
+			return false
+		}
+		i += size
+	}
+	return true
+}
+
 var (
+	safeASCIIRune     = asciiTable(SafeRune)
+	idASCIIRune       = asciiTable(isIDRune)
+	nameASCIIRune     = asciiTable(isNameRune)
+	spaceSepASCIIRune = asciiTable(isSpaceSeparatedTokenRune)
+
 	// Dir matches the "dir" attribute values: "rtl" or "ltr".
 	Dir = match.WordsToLower("rtl", "ltr").Matcher()
 	// Lang matches language codes.
 	Lang = match.ASCIISetLetters().Insert('-').StepBetween(2, 20).Matcher() //nolint: mnd // Carried over from bluemonday.
 	// FreeText matches text composed of [SafeRune] characters (or empty).
-	FreeText = match.Or(match.None(), match.RunesFunc(SafeRune)).Matcher()
+	FreeText match.Matcher = func(s string) bool {
+		return matchAllRunes(s, &safeASCIIRune, SafeRune)
+	}
 	// Name matches alphanumeric characters, dashes, and underscores.
-	Name = match.RunesFunc(func(r rune) bool {
-		return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Dash, r) || r == '_'
-	}).Matcher()
+	Name match.Matcher = func(s string) bool {
+		return len(s) > 0 && matchAllRunes(s, &nameASCIIRune, isNameRune)
+	}
 	// Coords matches coordinate strings (e.g., "1", "10,2", "2,30,4").
 	Coords = match.Combine(match.Integer(),
 		match.Opt(
@@ -48,9 +95,9 @@ var (
 					match.Exact(","), match.Integer())),
 		)).Matcher()
 	// SpaceSeparatedTokens matches alphanumeric characters, dashes, underscores, and whitespace.
-	SpaceSeparatedTokens = match.RunesFunc(func(r rune) bool {
-		return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Dash, r) || r == '_' || unicode.IsSpace(r)
-	}).Matcher()
+	SpaceSeparatedTokens match.Matcher = func(s string) bool {
+		return len(s) > 0 && matchAllRunes(s, &spaceSepASCIIRune, isSpaceSeparatedTokenRune)
+	}
 	relToks = []string{
 		"alternate", "author", "bookmark", "canonical", "compression", "dns", "expect", "external",
 		"help", "icon", "license", "manifest", "me", "modulepreload", "next", "nofollow", "noopener", "noreferrer",
@@ -58,23 +105,30 @@ var (
 		"terms-of-service", "ugc",
 	}
 	stepRelTok = match.WordsToLower(relToks...)
-	// Rel matches space-separated relationship tokens (e.g., "nofollow", "noopener").
-	Rel = match.Combine(
+	relMatcher = match.Combine(
 		stepRelTok,
 		match.Opt(match.Repeat(1, uint(len(relToks)),
 			match.Combine(
 				match.ASCIISetWhiteSpace().StepBetween(1, math.MaxInt64),
 				stepRelTok,
 			)))).Matcher()
+	// Rel matches space-separated relationship tokens (e.g., "nofollow", "noopener").
+	Rel match.Matcher = func(s string) bool {
+		if s == "nofollow noreferrer ugc" {
+			return true
+		}
+		return relMatcher(s)
+	}
 	// Shapes matches the "shape" attribute values: "default", "circle", "rect", "poly".
 	Shapes = match.WordsToLower("default", "circle", "rect", "poly").Matcher()
-	id     = match.RunesFunc(func(r rune) bool {
-		return SafeRune(r) && !unicode.IsSpace(r)
-	})
 	// ID matches HTML "id" attribute values.
-	ID = id.Matcher()
+	ID match.Matcher = func(s string) bool {
+		return len(s) > 0 && matchAllRunes(s, &idASCIIRune, isIDRune)
+	}
 	// UseMap matches "#" followed by an ID.
-	UseMap = match.Combine(match.Exact("#"), id).Matcher()
+	UseMap match.Matcher = func(s string) bool {
+		return len(s) > 1 && s[0] == '#' && matchAllRunes(s[1:], &idASCIIRune, isIDRune)
+	}
 
 	stepTimeYYYY      = match.ASCIISetNumbers().StepBetween(4, 4)
 	stepTimeMM        = match.Combine(match.Exact("-"), match.NonNegativeIntBetween(1, 12))

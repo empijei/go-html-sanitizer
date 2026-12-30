@@ -172,3 +172,38 @@ func TestURIsExplainURI(t *testing.T) {
 		tst.Be(strings.Contains(reason, tc.wantSubstr), t)
 	}
 }
+
+func TestURIsFastPathMatchesSlowPath(t *testing.T) {
+	tst.Go(t)
+	samples := []string{
+		"", "#", "#a", "#a?b=1&c=2", "#a'b(c)d!e$f*g+h,i;j=k:l@m/n",
+		"/", "/a", "/a/b-c_d.e~f", "//example.com", "///example.com", "/\\evil.com",
+		"LICENSE.txt", "js/jquery-3.5.1.min.js", "./a/b", "../a/b", "a/b:c", "a:b", ":foo",
+		"http://example.com", "http://example.com/path?a=1#b", "HTTP://example.com",
+		"javascript:alert(1)", "JAVASCRIPT:alert(1)", "ftp://example.com/file", "vbscript:msgbox(1)",
+		"mailto:user@example.com", "data:image/png;base64,iVBORw0KGgo=",
+		"https://", "https://example.com", "https://example.com:", "https://example.com:443/a?b=1#c",
+		"https://example.com#", "https://example.com?", "https://example.com/?a=1&b=2#frag",
+		"https://example.com/a'b!c$d&e(f)g*h+i,j;k=l:m@n",
+		"https://user@example.com/", "https://:443", "https:evil.com",
+		"https://example.com/foo bar", "https://example.com/%20", "https://[::1]/a",
+	}
+	for _, allowHTTP := range []bool{false, true} {
+		for _, blockRel := range []bool{false, true} {
+			u := NewURIs()
+			u.BlockRelative = blockRel
+			if allowHTTP {
+				u.AllowSchemes["http"] = nil
+			}
+			for _, s := range samples {
+				for _, kind := range []uriType{uriExternal, uriImageResource} {
+					fast := u.validForType(s, kind)
+					slow, _ := u.explainForType(s, kind)
+					if fast != slow {
+						t.Errorf("allowHTTP=%v BlockRelative=%v kind=%v url=%q: fast=%v != slow=%v", allowHTTP, blockRel, kind, s, fast, slow)
+					}
+				}
+			}
+		}
+	}
+}

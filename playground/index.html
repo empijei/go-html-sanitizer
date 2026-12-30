@@ -260,11 +260,17 @@
 
             <div class="split-col">
               <div class="panel">
-                <div class="label">DOM-Based Sanitizer (Source) [${this.tookDOM}μs]</div>
+                <div class="label">
+                  <span>DOM-Based Sanitizer (Source)</span>
+                  <span title="Median duration over a short burst">[x&#x0303; ${this.tookDOM}μs]</span>
+                </div>
                 <pre><code>${this.domSanitized}</code></pre>
               </div>
               <div class="panel">
-                <div class="label">Token-Based Sanitizer (Source) [${this.tookTOK}μs]</div>
+                <div class="label">
+                  <span>Token-Based Sanitizer (Source)</span>
+                  <span title="Median duration over a short burst">[x&#x0303; ${this.tookTOK}μs]</span>
+                </div>
                 <pre><code>${this.tokSanitized}</code></pre>
               </div>
             </div>

@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // OptSpace consumes whitespace, always matches.
@@ -227,20 +228,44 @@ func none(s string) (remainder string, ok bool) {
 //
 // Returns false IFF none matched.
 func RunesFunc(match ...func(r rune) bool) Step {
+	if len(match) == 1 {
+		m := match[0]
+		return func(s string) (rem string, ok bool) {
+			adv := 0
+			for adv < len(s) {
+				if b := s[adv]; b < utf8.RuneSelf {
+					if !m(rune(b)) {
+						break
+					}
+					adv++
+					continue
+				}
+				r, size := utf8.DecodeRuneInString(s[adv:])
+				if !m(r) {
+					break
+				}
+				adv += size
+			}
+			return s[adv:], adv != 0
+		}
+	}
 	return func(s string) (rem string, ok bool) {
-		var adv int
-		for {
-			size, r := peek(s[adv:])
-			if size == 0 {
-				break
+		adv := 0
+		for adv < len(s) {
+			var r rune
+			var size int
+			if b := s[adv]; b < utf8.RuneSelf {
+				r = rune(b)
+				size = 1
+			} else {
+				r, size = utf8.DecodeRuneInString(s[adv:])
 			}
 			var found bool
 			for _, m := range match {
-				if !m(r) {
-					continue
+				if m(r) {
+					found = true
+					break
 				}
-				found = true
-				break
 			}
 			if !found {
 				break

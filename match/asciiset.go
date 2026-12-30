@@ -97,15 +97,11 @@ func (a *ASCIISet) Negate() *ASCIISet {
 // Step returns a Step that matches the values in the set one or more times.
 func (a *ASCIISet) Step() Step {
 	return func(s string) (rem string, ok bool) {
-		for {
-			size, r := peek(s)
-			if size != 1 || r >= utf8.RuneSelf || !a.Has(byte(r)) { //nolint: gosec // Bounded by RuneSelf.
-				break
-			}
-			ok = true
-			s = s[size:]
+		i := 0
+		for i < len(s) && s[i] < utf8.RuneSelf && a[s[i]] {
+			i++
 		}
-		return s, ok
+		return s[i:], i > 0
 	}
 }
 
@@ -117,13 +113,11 @@ func (a *ASCIISet) StepBetween(from, to int) Step {
 		}
 	}
 	return func(s string) (rem string, ok bool) {
-		for i := range to {
-			size, r := peek(s)
-			if size != 1 || r >= utf8.RuneSelf || !a.Has(byte(r)) { //nolint: gosec // Bounded by RuneSelf.
-				return s, i >= from
-			}
-			s = s[size:]
+		limit := min(len(s), to)
+		i := 0
+		for i < limit && s[i] < utf8.RuneSelf && a[s[i]] {
+			i++
 		}
-		return s, true
+		return s[i:], i >= from
 	}
 }

@@ -63,6 +63,48 @@ func (u *URIs) CloneURIs() sanitize.URIs {
 	return u.Clone()
 }
 
+// ValidateURI validates a single attribute value directly without allocating a
+// closure, used as a fast path by [sanitize.Policy].
+func (u *URIs) ValidateURI(tag sanitize.TagName, attr sanitize.AttributeName, raw string) (applies bool, ok bool) {
+	if !isURIAttributeName(attr) {
+		return false, true
+	}
+	if attr == "xml:base" {
+		return true, false
+	}
+	if attr == "xlink:href" {
+		return true, u.validForType(raw, uriExternal)
+	}
+	v, exists := uriTypes[tag][attr]
+	if !exists {
+		return false, true
+	}
+	if u == nil {
+		return true, false
+	}
+	switch v {
+	case uriBlocked:
+		return true, false
+	case uriExternal, uriResource, uriImageResource:
+		return true, u.validForType(raw, v)
+	case uriResourceSet:
+		return true, u.validSet(raw)
+	}
+	return true, false
+}
+
+func isURIAttributeName(attr sanitize.AttributeName) bool {
+	switch attr {
+	case "href", "src", "srcset", "cite", "action", "formaction", "poster",
+		"data", "background", "ping", "usemap", "longdesc", "imagesrcset",
+		"srcdoc", "content", "value", "code", "codebase", "archive", "classid",
+		"manifest", "profile", "dynsrc", "lowsrc", "pluginspage", "pluginurl",
+		"xlink:href", "xml:base":
+		return true
+	}
+	return false
+}
+
 // Validator implements [sanitize.URIs].
 func (u *URIs) Validator(tag sanitize.TagName, attr sanitize.AttributeName) (validator sanitize.AttributeFilter, applies bool) {
 	if attr == "xml:base" {
@@ -289,9 +331,179 @@ func (u *URIs) valid(rawurl string) bool {
 	return u.validForType(rawurl, uriImageResource)
 }
 
+// safePathTable marks ASCII bytes that net/url.URL.String never escapes in paths.
+var safePathTable = func() [128]bool {
+	var t [128]bool
+	for c := 'a'; c <= 'z'; c++ {
+		t[c] = true
+	}
+	for c := 'A'; c <= 'Z'; c++ {
+		t[c] = true
+	}
+	for c := '0'; c <= '9'; c++ {
+		t[c] = true
+	}
+	for _, c := range []byte("-._~/$&'()*+,;=:@!") {
+		t[c] = true
+	}
+	return t
+}()
+
+// safeHostTable marks ASCII bytes valid in a simple DNS hostname.
+var safeHostTable = func() [128]bool {
+	var t [128]bool
+	for c := 'a'; c <= 'z'; c++ {
+		t[c] = true
+	}
+	for c := 'A'; c <= 'Z'; c++ {
+		t[c] = true
+	}
+	for c := '0'; c <= '9'; c++ {
+		t[c] = true
+	}
+	t['-'] = true
+	t['.'] = true
+	return t
+}()
+
+func isSafePathOrFrag(s string, allowQuestion bool) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b >= 128 {
+			return false
+		}
+		if !safePathTable[b] && !(allowQuestion && b == '?') {
+			return false
+		}
+	}
+	return true
+}
+
+// isSimpleAuthorityURL reports whether tail (starting at "://") is a canonical
+// ://host[:port][/path][?query][#frag] suffix that net/url.Parse would accept
+// with identical String(), non-empty hostname, and nil User — allowing
+// zero-allocation validation for common http/https links.
+func isSimpleAuthorityURL(tail string) bool {
+	rest, ok := strings.CutPrefix(tail, "://")
+	if !ok || len(rest) == 0 {
+		return false
+	}
+	// Scan host[:port] up to '/', '?', '#', or end.
+	i := 0
+	hostLen := 0
+	portLen := 0
+	inPort := false
+	for i < len(rest) {
+		b := rest[i]
+		if b == '/' || b == '?' || b == '#' {
+			break
+		}
+		if b == ':' {
+			if inPort || hostLen == 0 {
+				return false
+			}
+			inPort = true
+			i++
+			continue
+		}
+		if inPort {
+			if b < '0' || b > '9' {
+				return false
+			}
+			portLen++
+		} else {
+			if b >= 128 || !safeHostTable[b] {
+				return false
+			}
+			hostLen++
+		}
+		i++
+	}
+	if hostLen == 0 || (inPort && portLen == 0) {
+		return false
+	}
+	tail = rest[i:]
+	if len(tail) == 0 {
+		return true
+	}
+	// Check path (if any) before '?' or '#'.
+	if tail[0] == '/' {
+		j := 0
+		for j < len(tail) && tail[j] != '?' && tail[j] != '#' {
+			b := tail[j]
+			if b >= 128 || !safePathTable[b] {
+				return false
+			}
+			j++
+		}
+		tail = tail[j:]
+	}
+	// Check query (if any) before '#'.
+	if len(tail) > 0 && tail[0] == '?' {
+		j := 1
+		for j < len(tail) && tail[j] != '#' {
+			b := tail[j]
+			if b >= 128 || (!safePathTable[b] && b != '?') {
+				return false
+			}
+			j++
+		}
+		tail = tail[j:]
+	}
+	// Check fragment (if any); empty "#" is not preserved by url.URL.String().
+	if len(tail) > 0 && tail[0] == '#' {
+		return len(tail) > 1 && isSafePathOrFrag(tail[1:], true)
+	}
+	return len(tail) == 0
+}
+
+// scanLowerScheme extracts a lowercase RFC 3986 scheme prefix ("[a-z][a-z0-9+.-]*:")
+// if present at the start of rawurl. Returns ("", false) if no such prefix exists.
+func scanLowerScheme(rawurl string) (scheme string, ok bool) {
+	if len(rawurl) < 2 || rawurl[0] < 'a' || rawurl[0] > 'z' {
+		return "", false
+	}
+	for i := 1; i < len(rawurl); i++ {
+		b := rawurl[i]
+		if b == ':' {
+			return rawurl[:i], true
+		}
+		if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.' {
+			continue
+		}
+		return "", false
+	}
+	return "", false
+}
+
 func (u *URIs) validForType(rawurl string, kind uriType) bool {
 	if u == nil || rawurl == "" {
 		return false
+	}
+	// Zero-allocation fast paths for the most common URL shapes:
+	// fragments (#...), root-relative paths (/... not //...), disallowed
+	// lowercase schemes (e.g. http://, javascript:), and simple http/https URLs.
+	switch rawurl[0] {
+	case '#':
+		if len(rawurl) > 1 && isSafePathOrFrag(rawurl[1:], true) {
+			return !u.BlockRelative
+		}
+	case '/':
+		if (len(rawurl) == 1 || rawurl[1] != '/') && isSafePathOrFrag(rawurl[1:], false) {
+			return !u.BlockRelative
+		}
+	default:
+		if scheme, hasScheme := scanLowerScheme(rawurl); hasScheme {
+			check, allowed := u.AllowSchemes[scheme]
+			if !allowed {
+				return false
+			}
+			if (scheme == "https" || scheme == "http") && check == nil && isSimpleAuthorityURL(rawurl[len(scheme):]) {
+				return true
+			}
+		} else if isSafePathOrFrag(rawurl, false) && !strings.ContainsRune(rawurl, ':') {
+			return !u.BlockRelative
+		}
 	}
 	if containsWhiteSpace(rawurl) {
 		// URLs cannot contain whitespace, unless it is a data-uri
@@ -471,8 +683,17 @@ func stripNewLines(s string) string {
 }
 
 func containsWhiteSpace(s string) bool {
-	for _, r := range s {
-		if unicode.IsSpace(r) {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b >= 0x80 {
+			for _, r := range s[i:] {
+				if unicode.IsSpace(r) {
+					return true
+				}
+			}
+			return false
+		}
+		if b == ' ' || (b >= '\t' && b <= '\r') {
 			return true
 		}
 	}

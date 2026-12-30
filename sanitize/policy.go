@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/empijei/go-html-sanitizer/internal/mpool"
 	"golang.org/x/net/html"
@@ -206,6 +207,12 @@ func (b *PolicyBuilder) Clone() *PolicyBuilder {
 	return cp
 }
 
+// fastURIValidator is an optional fast path (implemented by *policies.URIs and
+// defaultURIPolicy) that validates URI attributes without allocating a closure.
+type fastURIValidator interface {
+	ValidateURI(tag TagName, attr AttributeName, val string) (applies bool, ok bool)
+}
+
 // Build validates and compiles the builder into an immutable, concurrency-safe
 // [Policy]. Subsequent mutations to the builder do not affect the returned Policy.
 func (b *PolicyBuilder) Build() (*Policy, error) {
@@ -227,15 +234,76 @@ func (b *PolicyBuilder) Build() (*Policy, error) {
 			modifs[k] = slices.Clone(v)
 		}
 	}
+	remove := maps.Clone(b.Remove)
+	clonedURIs := cloneURIs(b.URIs)
+	fastURIs, _ := clonedURIs.(fastURIValidator)
+
+	rules := compileTagRules(allow, must, modifs, remove)
+
 	return &Policy{
-		allow:            allow,
-		must:             must,
-		uris:             cloneURIs(b.URIs),
-		style:            b.Style,
-		modifyAttributes: modifs,
-		remove:           maps.Clone(b.Remove),
-		maxDepth:         b.MaxDepth,
+		rules:     rules,
+		globAllow: allow[AllTags],
+		globModif: modifs[AllTags],
+		uris:      clonedURIs,
+		fastURIs:  fastURIs,
+		style:     b.Style,
+		maxDepth:  b.MaxDepth,
 	}, nil
+}
+
+type tagRule struct {
+	remove         bool
+	removeReplace  string
+	allowed        bool
+	allowAttrs     Attributes
+	mustAttrs      Attributes
+	modifiers      []AttributeModifier
+	isLiteralChild bool
+	isPlaintext    bool
+}
+
+func compileTagRules(allow, must Filter, modifs Modifier, remove map[TagName]string) map[TagName]*tagRule {
+	n := len(allow) + len(remove)
+	if n == 0 {
+		return nil
+	}
+	rules := make(map[TagName]*tagRule, n+1)
+	get := func(tag TagName) *tagRule {
+		r := rules[tag]
+		if r == nil {
+			r = &tagRule{}
+			rules[tag] = r
+		}
+		return r
+	}
+	for tag, replace := range remove {
+		r := get(tag)
+		r.remove = true
+		r.removeReplace = replace
+	}
+	for tag, attrs := range allow {
+		if tag == AllTags {
+			continue
+		}
+		r := get(tag)
+		if r.remove {
+			continue
+		}
+		if tag == "plaintext" {
+			r.isPlaintext = true
+			continue
+		}
+		r.allowed = true
+		r.allowAttrs = attrs
+		r.isLiteralChild = isLiteralChildTag(tag)
+		if mAttrs, ok := must[tag]; ok && len(mAttrs) > 0 {
+			r.mustAttrs = mAttrs
+		}
+		if m, ok := modifs[tag]; ok && len(m) > 0 {
+			r.modifiers = m
+		}
+	}
+	return rules
 }
 
 func cloneAndCheckFilter(field string, f Filter) (Filter, error) {
@@ -266,13 +334,38 @@ func cloneAndCheckFilter(field string, f Filter) (Filter, error) {
 // for a strict deny-all policy). TextNodes and ElementNodes are the only node
 // types kept. A Policy is safe for concurrent use by multiple goroutines.
 type Policy struct {
-	allow            Filter
-	must             Filter
-	uris             URIs
-	style            StyleFilter
-	modifyAttributes Modifier
-	remove           map[TagName]string
-	maxDepth         int
+	rules     map[TagName]*tagRule
+	globAllow Attributes
+	globModif []AttributeModifier
+	uris      URIs
+	fastURIs  fastURIValidator
+	style     StyleFilter
+	maxDepth  int
+}
+
+const (
+	maxPooledBufCap  = 1 << 20  // 1 MiB
+	maxPreGrowBufCap = 32 << 20 // 32 MiB
+)
+
+var bufPool = sync.Pool{
+	New: func() any {
+		return new(bytes.Buffer)
+	},
+}
+
+func getBuf() *bytes.Buffer {
+	buf := bufPool.Get().(*bytes.Buffer) //nolint: errcheck,forcetypeassert // Guaranteed by New.
+	buf.Reset()
+	return buf
+}
+
+func putBuf(buf *bytes.Buffer) {
+	if buf.Cap() > maxPooledBufCap {
+		return
+	}
+	buf.Reset()
+	bufPool.Put(buf)
 }
 
 // SetAttribute sets or replaces the attribute named key in attrs with val,
@@ -354,15 +447,16 @@ func (p *Policy) SanitizeInspect(dst io.Writer, src io.Reader, insp *Inspector) 
 	if src == nil {
 		return nil
 	}
-	var buf bytes.Buffer
-	ok, ioErr := p.sanitizeToBuffer(&buf, src, errSink, onEvent)
+	buf := getBuf()
+	defer putBuf(buf)
+	ok, ioErr := p.sanitizeToBuffer(buf, src, errSink, onEvent)
 	if ioErr != nil {
 		return ioErr
 	}
 	if !ok {
 		return nil
 	}
-	_, err := io.Copy(dst, &buf)
+	_, err := buf.WriteTo(dst)
 	return err
 }
 
@@ -374,6 +468,10 @@ func (p *Policy) sanitizeToBuffer(buf *bytes.Buffer, src io.Reader, errSink func
 			ioErr = nil
 		}
 	}()
+	var sizeHint int
+	if lr, hasLen := src.(interface{ Len() int }); hasLen {
+		sizeHint = lr.Len()
+	}
 	er := &errReader{r: src}
 	fr, err := parseInBody(er)
 	if err != nil {
@@ -387,6 +485,14 @@ func (p *Policy) sanitizeToBuffer(buf *bytes.Buffer, src io.Reader, errSink func
 		errSink("sanitize", err)
 		return false, nil
 	}
+	if fr.fakeRoot.FirstChild != nil && sizeHint > buf.Cap() {
+		// Add 25% headroom for modifier-injected attributes (e.g. rel/target/id
+		// prefixes) so large documents avoid a final 2x bytes.Buffer reallocation.
+		hint := min(sizeHint+sizeHint/4, maxPreGrowBufCap)
+		if hint > buf.Cap() {
+			buf.Grow(hint)
+		}
+	}
 	for desc := range fr.fakeRoot.ChildNodes() {
 		if err := html.Render(buf, desc); err != nil {
 			errSink("render", err)
@@ -398,16 +504,34 @@ func (p *Policy) sanitizeToBuffer(buf *bytes.Buffer, src io.Reader, errSink func
 
 // SanitizeBytes is like sanitize, but works on byte slices.
 func (p *Policy) SanitizeBytes(in []byte) []byte {
-	var sb bytes.Buffer
-	_ = p.Sanitize(&sb, bytes.NewReader(in))
-	return sb.Bytes()
+	if p == nil || len(in) == 0 {
+		return nil
+	}
+	buf := getBuf()
+	defer putBuf(buf)
+	var r bytes.Reader
+	r.Reset(in)
+	ok, ioErr := p.sanitizeToBuffer(buf, &r, nopErrSink, nil)
+	if !ok || ioErr != nil || buf.Len() == 0 {
+		return nil
+	}
+	return bytes.Clone(buf.Bytes())
 }
 
 // SanitizeString is like sanitize, but works on strings.
 func (p *Policy) SanitizeString(in string) string {
-	var sb strings.Builder
-	_ = p.Sanitize(&sb, strings.NewReader(in))
-	return sb.String()
+	if p == nil || in == "" {
+		return ""
+	}
+	buf := getBuf()
+	defer putBuf(buf)
+	var r strings.Reader
+	r.Reset(in)
+	ok, ioErr := p.sanitizeToBuffer(buf, &r, nopErrSink, nil)
+	if !ok || ioErr != nil {
+		return ""
+	}
+	return buf.String()
 }
 
 type depthNode struct {
@@ -426,24 +550,78 @@ func isLiteralChildTag(tag string) bool {
 	}
 }
 
+// attrArena provides chunked backing storage for element attribute slices
+// expanded by tag modifiers during a single sanitizeDOM pass, avoiding
+// repeated per-element growslice reallocations (e.g. cap 1 -> 2 -> 4 on <a>).
+type attrArena struct {
+	buf       []html.Attribute
+	chunkSize int
+}
+
+func (a *attrArena) prepare(attrs []html.Attribute, extra int) (scratch, base []html.Attribute) {
+	need := len(attrs) + extra
+	if len(a.buf) < need {
+		if a.chunkSize == 0 {
+			a.chunkSize = 8
+		} else if a.chunkSize < 512 {
+			a.chunkSize *= 2
+		}
+		a.buf = make([]html.Attribute, max(need, a.chunkSize))
+	}
+	base = a.buf
+	scratch = base[:len(attrs):len(base)]
+	copy(scratch, attrs)
+	return scratch, base
+}
+
+func (a *attrArena) commit(n *html.Node, orig, base []html.Attribute) {
+	cur := n.Attr
+	if len(cur) == 0 {
+		n.Attr = nil
+		return
+	}
+	if len(cur) <= cap(orig) {
+		dst := orig[:len(cur)]
+		copy(dst, cur)
+		n.Attr = dst
+		return
+	}
+	if len(cur) <= len(base) {
+		if &cur[0] != &base[0] {
+			copy(base, cur)
+		}
+		n.Attr = base[:len(cur):len(cur)]
+		a.buf = a.buf[len(cur):]
+	}
+}
+
 func (p *Policy) sanitizeDOM(fr *fragment, onEvent func(Event)) error {
-	var remove []*html.Node
+	var removeBuf [32]*html.Node
+	remove := removeBuf[:0]
+	var attrsArena attrArena
 	uris := p.uris
+	fastURIs := p.fastURIs
 	usingDefaultURIs := uris == nil
 	if usingDefaultURIs {
 		uris = defaultURIPolicy
+		fastURIs = defaultURIPolicy
 	}
 	maxDepth := p.maxDepth
 	if maxDepth <= 0 {
 		maxDepth = DefaultMaxDepth
 	}
-	globAllow := p.allow[AllTags]
-	globModif := p.modifyAttributes[AllTags]
+	globAllow := p.globAllow
+	globModif := p.globModif
 
-	// Iterative pre-order DFS so deeply nested inputs cannot exhaust the Go
-	// call stack during traversal or subsequent recursive html.Render.
-	var stack []depthNode
+	// Iterative pre-order DFS with a stack-backed initial buffer so small and
+	// medium documents avoid slice allocations and deeply nested inputs cannot
+	// exhaust the Go call stack.
+	var stackBuf [64]depthNode
+	stack := stackBuf[:0]
 	for c := fr.fakeRoot.LastChild; c != nil; c = c.PrevSibling {
+		if c.Type == html.TextNode {
+			continue // Text is always safe and leaf-only
+		}
 		stack = append(stack, depthNode{node: c, depth: 1})
 	}
 	for len(stack) > 0 {
@@ -467,6 +645,9 @@ func (p *Policy) sanitizeDOM(fr *fragment, onEvent func(Event)) error {
 			// Remove everything else, including comments.
 			remove = append(remove, n)
 			for c := n.LastChild; c != nil; c = c.PrevSibling {
+				if c.Type == html.TextNode {
+					continue
+				}
 				stack = append(stack, depthNode{node: c, depth: cur.depth + 1})
 			}
 			continue
@@ -477,11 +658,12 @@ func (p *Policy) sanitizeDOM(fr *fragment, onEvent func(Event)) error {
 			// Run the sanitizer
 		}
 		tagName := n.Data
-		if replace, ok := p.remove[tagName]; ok {
+		rule := p.rules[tagName]
+		if rule != nil && rule.remove {
 			if onEvent != nil {
 				detail := ""
-				if replace != "" {
-					detail = fmt.Sprintf("replaced with %q", replace)
+				if rule.removeReplace != "" {
+					detail = fmt.Sprintf("replaced with %q", rule.removeReplace)
 				}
 				onEvent(Event{
 					Action: ActionRemoved,
@@ -490,7 +672,7 @@ func (p *Policy) sanitizeDOM(fr *fragment, onEvent func(Event)) error {
 					Detail: detail,
 				})
 			}
-			replaceWithText(n, replace)
+			replaceWithText(n, rule.removeReplace)
 			continue
 		}
 		if n.Namespace != "" {
@@ -508,59 +690,67 @@ func (p *Policy) sanitizeDOM(fr *fragment, onEvent func(Event)) error {
 			replaceWithText(n, "")
 			continue
 		}
-		if tagName == "plaintext" {
+		if rule == nil || !rule.allowed {
 			if onEvent != nil {
+				reason := ReasonTagNotAllowed
+				if (rule != nil && rule.isPlaintext) || tagName == "plaintext" {
+					reason = ReasonPlaintextUnwrapped
+				}
 				onEvent(Event{
 					Action: ActionUnwrapped,
-					Reason: ReasonPlaintextUnwrapped,
-					Tag:    tagName,
-				})
-			}
-			// html.Render never emits a closing tag for <plaintext>, which would
-			// swallow the remainder of the host document. Always unwrap it so its
-			// text content is HTML-escaped.
-			remove = append(remove, n)
-			for c := n.LastChild; c != nil; c = c.PrevSibling {
-				stack = append(stack, depthNode{node: c, depth: cur.depth + 1})
-			}
-			continue
-		}
-
-		allowAttrs, allowedTag := p.allow[tagName]
-		if !allowedTag {
-			if onEvent != nil {
-				onEvent(Event{
-					Action: ActionUnwrapped,
-					Reason: ReasonTagNotAllowed,
+					Reason: reason,
 					Tag:    tagName,
 				})
 			}
 			remove = append(remove, n)
 			for c := n.LastChild; c != nil; c = c.PrevSibling {
+				if c.Type == html.TextNode {
+					continue
+				}
 				stack = append(stack, depthNode{node: c, depth: cur.depth + 1})
 			}
 			continue
 		}
-		mustAttrs, mustTag := p.must[tagName]
-		p.dedupeAttributes(n, tagName, onEvent)
-		var preModAttrs []html.Attribute
-		if onEvent != nil {
-			preModAttrs = slices.Clone(n.Attr)
+		if len(n.Attr) > 1 {
+			p.dedupeAttributes(n, tagName, onEvent)
 		}
-		p.applyModifiers(globModif, tagName, n)
-		if onEvent != nil {
-			emitModifierDiff(tagName, preModAttrs, n.Attr, onEvent)
+		var origAttrs, arenaBase []html.Attribute
+		useArena := len(rule.modifiers) > 0 && len(n.Attr) > 0
+		if len(globModif) > 0 || len(rule.modifiers) > 0 {
+			var preModAttrs []html.Attribute
+			if onEvent != nil {
+				preModAttrs = slices.Clone(n.Attr)
+			}
+			if useArena {
+				origAttrs = n.Attr
+				n.Attr, arenaBase = attrsArena.prepare(origAttrs, len(rule.modifiers))
+			}
+			applyModifiers(globModif, rule.modifiers, tagName, n)
+			if onEvent != nil {
+				emitModifierDiff(tagName, preModAttrs, n.Attr, onEvent)
+			}
 		}
-		if p.style != nil {
+		if p.style != nil && len(n.Attr) > 0 {
 			sanitizeStyleAttr(tagName, &n.Attr, p.style, onEvent)
 		}
-		p.filterAttributes(n, uris, usingDefaultURIs, tagName, globAllow, allowAttrs, mustAttrs, onEvent)
-		if mustTag && !p.checkMust(mustAttrs, n, tagName, onEvent) {
+		if len(n.Attr) > 0 {
+			p.filterAttributes(n, uris, fastURIs, usingDefaultURIs, tagName, globAllow, rule.allowAttrs, rule.mustAttrs, onEvent)
+		}
+		if len(rule.mustAttrs) > 0 && !checkMust(rule.mustAttrs, n, tagName, onEvent) {
+			if useArena {
+				n.Attr = nil
+			}
 			remove = append(remove, n)
 			for c := n.LastChild; c != nil; c = c.PrevSibling {
+				if c.Type == html.TextNode {
+					continue
+				}
 				stack = append(stack, depthNode{node: c, depth: cur.depth + 1})
 			}
 			continue
+		}
+		if useArena {
+			attrsArena.commit(n, origAttrs, arenaBase)
 		}
 		if onEvent != nil {
 			onEvent(Event{
@@ -569,7 +759,7 @@ func (p *Policy) sanitizeDOM(fr *fragment, onEvent func(Event)) error {
 				Tag:    tagName,
 			})
 		}
-		if isLiteralChildTag(tagName) {
+		if rule.isLiteralChild {
 			if onEvent != nil && n.FirstChild != nil {
 				onEvent(Event{
 					Action: ActionStrippedChildren,
@@ -584,6 +774,9 @@ func (p *Policy) sanitizeDOM(fr *fragment, onEvent func(Event)) error {
 			continue
 		}
 		for c := n.LastChild; c != nil; c = c.PrevSibling {
+			if c.Type == html.TextNode {
+				continue
+			}
 			stack = append(stack, depthNode{node: c, depth: cur.depth + 1})
 		}
 	}
@@ -595,60 +788,60 @@ func (p *Policy) sanitizeDOM(fr *fragment, onEvent func(Event)) error {
 	return nil
 }
 
-var mustAttrPool = mpool.New[AttributeName, AttributeFilter]()
-
-func (*Policy) checkMust(mustAttrs Attributes, n *html.Node, tagName TagName, onEvent func(Event)) (keep bool) {
-	mustAttrs, release := mustAttrPool.Clone(mustAttrs)
-	defer release()
+// checkMust verifies that every required attribute in mustAttrs survived
+// filterAttributes (which already deduplicated keys and verified each
+// attribute's Must filter).
+func checkMust(mustAttrs Attributes, n *html.Node, tagName TagName, onEvent func(Event)) bool {
+	matched := 0
 	for _, attr := range n.Attr {
-		key := getKey(attr)
-		mflt, ok := mustAttrs[key]
-		if !ok {
-			continue
+		if _, ok := mustAttrs[getKey(attr)]; ok {
+			matched++
 		}
-		if mflt != nil && mflt(attr.Val) {
-			delete(mustAttrs, key) // Passed the check
-			continue
-		}
-		break
 	}
-	if len(mustAttrs) == 0 {
+	if matched == len(mustAttrs) {
 		return true
 	}
 	if onEvent != nil {
-		missing := make([]string, 0, len(mustAttrs))
+		present := make(map[string]struct{}, len(n.Attr))
+		for _, attr := range n.Attr {
+			present[getKey(attr)] = struct{}{}
+		}
+		missing := make([]string, 0, len(mustAttrs)-matched)
 		for k := range mustAttrs {
-			missing = append(missing, k)
+			if _, ok := present[k]; !ok {
+				missing = append(missing, k)
+			}
 		}
 		slices.Sort(missing)
-		onEvent(Event{
-			Action: ActionUnwrapped,
-			Reason: ReasonMissingMustAttr,
-			Tag:    tagName,
-			Attr:   missing[0],
-			Detail: "missing: " + strings.Join(missing, ", "),
-		})
+		if len(missing) > 0 {
+			onEvent(Event{
+				Action: ActionUnwrapped,
+				Reason: ReasonMissingMustAttr,
+				Tag:    tagName,
+				Attr:   missing[0],
+				Detail: "missing: " + strings.Join(missing, ", "),
+			})
+		}
 	}
 	return false
 }
 
-func (p *Policy) applyModifiers(globModif []AttributeModifier, tagName string, n *html.Node) {
+func applyModifiers(globModif, tagModif []AttributeModifier, tagName string, n *html.Node) {
 	for _, mod := range globModif {
 		if mod == nil {
 			continue
 		}
 		mod(tagName, &n.Attr)
 	}
-	mods, ok := p.modifyAttributes[tagName]
-	if ok {
-		for _, mod := range mods {
-			if mod == nil {
-				continue
-			}
-			mod(tagName, &n.Attr)
+	for _, mod := range tagModif {
+		if mod == nil {
+			continue
 		}
+		mod(tagName, &n.Attr)
 	}
 }
+
+const smallAttrLimit = 16
 
 var seenPool = mpool.New[string, struct{}]()
 
@@ -657,12 +850,39 @@ var seenPool = mpool.New[string, struct{}]()
 // It runs before modifiers so modifiers cannot be bypassed by duplicate
 // attributes.
 func (p *Policy) dedupeAttributes(n *html.Node, tagName TagName, onEvent func(Event)) {
-	if len(n.Attr) <= 1 {
+	if len(n.Attr) <= smallAttrLimit {
+		out := n.Attr[:0]
+		for _, attr := range n.Attr {
+			key := getKey(attr)
+			dup := false
+			for i := range out {
+				if getKey(out[i]) == key {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				if onEvent != nil {
+					onEvent(Event{
+						Action: ActionDropped,
+						Reason: ReasonDuplicateAttr,
+						Tag:    tagName,
+						Attr:   key,
+						Value:  attr.Val,
+					})
+				}
+				continue
+			}
+			out = append(out, attr)
+		}
+		n.Attr = out
 		return
 	}
-	seen, release := seenPool.Get()
-	defer release()
-	filterAttributes(n, func(_ *html.Node, attr html.Attribute) (keep bool) {
+
+	seen := seenPool.Get()
+	defer seenPool.Put(seen)
+	out := n.Attr[:0]
+	for _, attr := range n.Attr {
 		key := getKey(attr)
 		if _, ok := seen[key]; ok {
 			if onEvent != nil {
@@ -674,40 +894,85 @@ func (p *Policy) dedupeAttributes(n *html.Node, tagName TagName, onEvent func(Ev
 					Value:  attr.Val,
 				})
 			}
-			return false
+			continue
 		}
 		seen[key] = struct{}{}
-		return true
-	})
+		out = append(out, attr)
+	}
+	n.Attr = out
 }
 
-func (p *Policy) filterAttributes(n *html.Node, uris URIs, usingDefaultURIs bool, tagName string, globAllow, allowAttrs, mustAttrs Attributes, onEvent func(Event)) {
-	seen, release := seenPool.Get()
-	defer release()
-	filterAttributes(n, func(_ *html.Node, attr html.Attribute) (keep bool) {
-		key := getKey(attr)
-		if _, ok := seen[key]; ok {
-			if onEvent != nil {
-				onEvent(Event{
-					Action: ActionDropped,
-					Reason: ReasonDuplicateAttr,
-					Tag:    tagName,
-					Attr:   key,
-					Value:  attr.Val,
-				})
-			}
-			return false // duplicate attribute
-		}
-		seen[key] = struct{}{}
+func (p *Policy) filterAttributes(n *html.Node, uris URIs, fastURIs fastURIValidator, usingDefaultURIs bool, tagName string, globAllow, allowAttrs, mustAttrs Attributes, onEvent func(Event)) {
+	checkDupes := len(n.Attr) > 1
+	var seen map[string]struct{}
+	useMap := len(n.Attr) > smallAttrLimit
+	if useMap {
+		seen = seenPool.Get()
+		defer seenPool.Put(seen)
+	}
+	// Track seen keys for the small-slice path (including rejected keys so a
+	// later duplicate cannot slip through after an earlier attribute was dropped).
+	var seenSmallBuf [smallAttrLimit]string
+	seenSmall := seenSmallBuf[:0]
 
-		if v, applies := uris.Validator(tagName, key); applies && (v == nil || !v(attr.Val)) {
+	out := n.Attr[:0]
+	for _, attr := range n.Attr {
+		key := getKey(attr)
+		if checkDupes {
+			if useMap {
+				if _, ok := seen[key]; ok {
+					if onEvent != nil {
+						onEvent(Event{
+							Action: ActionDropped,
+							Reason: ReasonDuplicateAttr,
+							Tag:    tagName,
+							Attr:   key,
+							Value:  attr.Val,
+						})
+					}
+					continue
+				}
+				seen[key] = struct{}{}
+			} else {
+				if slices.Contains(seenSmall, key) {
+					if onEvent != nil {
+						onEvent(Event{
+							Action: ActionDropped,
+							Reason: ReasonDuplicateAttr,
+							Tag:    tagName,
+							Attr:   key,
+							Value:  attr.Val,
+						})
+					}
+					continue
+				}
+				seenSmall = append(seenSmall, key)
+			}
+		}
+
+		var uriApplies, uriOK bool
+		var uriNilValidator bool
+		if fastURIs != nil {
+			uriApplies, uriOK = fastURIs.ValidateURI(tagName, key, attr.Val)
+		} else {
+			v, applies := uris.Validator(tagName, key)
+			uriApplies = applies
+			if applies {
+				if v == nil {
+					uriNilValidator = true
+				} else {
+					uriOK = v(attr.Val)
+				}
+			}
+		}
+		if uriApplies && !uriOK {
 			if onEvent != nil {
 				reason := ReasonURIRejected
 				detail := ""
 				if usingDefaultURIs {
 					reason = ReasonDefaultURIPolicy
 					detail = "PolicyBuilder.URIs is nil; set URIs to policies.NewURIs() to allow safe URLs"
-				} else if v == nil {
+				} else if uriNilValidator {
 					detail = "URIs.Validator returned nil filter"
 				} else if eu, ok := uris.(ExplainingURIs); ok {
 					_, _, detail = eu.ExplainURI(tagName, key, attr.Val)
@@ -721,7 +986,7 @@ func (p *Policy) filterAttributes(n *html.Node, uris URIs, usingDefaultURIs bool
 					Detail: detail,
 				})
 			}
-			return false
+			continue
 		}
 
 		aFlt, inAllow := allowAttrs[key]
@@ -738,7 +1003,7 @@ func (p *Policy) filterAttributes(n *html.Node, uris URIs, usingDefaultURIs bool
 						Detail: "rejected by Allow filter",
 					})
 				}
-				return false
+				continue
 			}
 			if inMust && (mFlt == nil || !mFlt(attr.Val)) {
 				if onEvent != nil {
@@ -751,7 +1016,7 @@ func (p *Policy) filterAttributes(n *html.Node, uris URIs, usingDefaultURIs bool
 						Detail: "rejected by Must filter",
 					})
 				}
-				return false
+				continue
 			}
 			if onEvent != nil {
 				reason := ReasonAllowedByTag
@@ -766,7 +1031,8 @@ func (p *Policy) filterAttributes(n *html.Node, uris URIs, usingDefaultURIs bool
 					Value:  attr.Val,
 				})
 			}
-			return true
+			out = append(out, attr)
+			continue
 		}
 		if gFlt, inGlob := globAllow[key]; inGlob {
 			if gFlt != nil && gFlt(attr.Val) {
@@ -779,7 +1045,8 @@ func (p *Policy) filterAttributes(n *html.Node, uris URIs, usingDefaultURIs bool
 						Value:  attr.Val,
 					})
 				}
-				return true
+				out = append(out, attr)
+				continue
 			}
 			if onEvent != nil {
 				onEvent(Event{
@@ -791,7 +1058,7 @@ func (p *Policy) filterAttributes(n *html.Node, uris URIs, usingDefaultURIs bool
 					Detail: "rejected by AllTags filter",
 				})
 			}
-			return false
+			continue
 		}
 		if p.style != nil && attr.Namespace == "" && attr.Key == "style" {
 			if onEvent != nil {
@@ -803,7 +1070,8 @@ func (p *Policy) filterAttributes(n *html.Node, uris URIs, usingDefaultURIs bool
 					Value:  attr.Val,
 				})
 			}
-			return true
+			out = append(out, attr)
+			continue
 		}
 		if onEvent != nil {
 			onEvent(Event{
@@ -814,8 +1082,8 @@ func (p *Policy) filterAttributes(n *html.Node, uris URIs, usingDefaultURIs bool
 				Value:  attr.Val,
 			})
 		}
-		return false
-	})
+	}
+	n.Attr = out
 }
 
 func getKey(attr html.Attribute) string {

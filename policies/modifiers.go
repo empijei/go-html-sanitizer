@@ -164,6 +164,44 @@ func AddAttributeCrossOrigin(b *sanitize.PolicyBuilder) {
 	}
 }
 
+// hasNetworkHost reports whether raw (after trimming whitespace) parses as a
+// URL with a non-empty Host, avoiding url.Parse allocations on common inputs.
+func hasNetworkHost(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	// Fast reject relative fragments and single-slash relative paths.
+	if s[0] == '#' || (s[0] == '/' && (len(s) == 1 || s[1] != '/')) {
+		return false
+	}
+	// Fast path for common https:// and http:// URLs without unusual characters.
+	if strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://") {
+		idx := strings.Index(s, "://") + 3
+		rest := s[idx:]
+		if len(rest) == 0 || rest[0] == '/' || rest[0] == '?' || rest[0] == '#' {
+			return false
+		}
+		simple := true
+		for i := 0; i < len(s); i++ {
+			b := s[i]
+			if b < 0x20 || b == 0x7f || b == '%' {
+				simple = false
+				break
+			}
+		}
+		if simple {
+			return true
+		}
+	}
+	// Fast reject opaque mailto: URLs (no authority host).
+	if strings.HasPrefix(s, "mailto:") && !strings.HasPrefix(s, "mailto://") {
+		return false
+	}
+	u, err := url.Parse(s)
+	return err == nil && u.Host != ""
+}
+
 // AddAttributeTarget adds the target=_blank attribute to tags with external URLs.
 //
 // Call AddAttributeTarget after enabling the relevant tags ("a", "area", "link")
@@ -183,16 +221,7 @@ func AddAttributeTarget(b *sanitize.PolicyBuilder) {
 				break
 			}
 		}
-		if href == nil {
-			return
-		}
-		u, err := url.Parse(strings.TrimSpace(href.Val))
-		if err != nil {
-			return
-		}
-		// Only open URLs with a network host (e.g. https://...) in a new tab;
-		// skip relative URLs and non-host schemes like mailto:.
-		if u.Host == "" {
+		if href == nil || !hasNetworkHost(href.Val) {
 			return
 		}
 		sanitize.SetAttribute(attrs, "target", "_blank")
@@ -315,8 +344,8 @@ func AddAttributeRel(b *sanitize.PolicyBuilder, vals ...string) {
 		// cannot cause filterAttributes to drop the entire rel attribute.
 		relFilter := tagFilters[tag]
 
-		seen, release := relAddPool.Get()
-		defer release()
+		seen := relAddPool.Get()
+		defer relAddPool.Put(seen)
 
 		var sb strings.Builder
 		writeTok := func(tok string) {

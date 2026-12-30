@@ -1,9 +1,6 @@
 package mpool
 
-import (
-	"maps"
-	"sync"
-)
+import "sync"
 
 type MapPool[K comparable, V any] struct {
 	p *sync.Pool
@@ -19,23 +16,18 @@ func New[K comparable, V any]() MapPool[K, V] {
 
 const maxPooledMapSize = 64
 
-func (m MapPool[K, V]) put(nm map[K]V) {
+// Get returns a cleared map from the pool. Call Put when finished.
+func (m MapPool[K, V]) Get() map[K]V {
+	nm := m.p.Get().(map[K]V) //nolint: errcheck,forcetypeassert // Enforced by generics
+	clear(nm)
+	return nm
+}
+
+// Put clears nm and returns it to the pool unless it exceeds maxPooledMapSize.
+func (m MapPool[K, V]) Put(nm map[K]V) {
 	if len(nm) > maxPooledMapSize {
 		return
 	}
 	clear(nm)
 	m.p.Put(nm)
-}
-
-func (m MapPool[K, V]) Clone(src map[K]V) (clone map[K]V, release func()) {
-	nm := m.p.Get().(map[K]V) //nolint: errcheck,forcetypeassert // Enforced by generics
-	clear(nm)
-	maps.Insert(nm, maps.All(src))
-	return nm, func() { m.put(nm) }
-}
-
-func (m MapPool[K, V]) Get() (_ map[K]V, release func()) {
-	nm := m.p.Get().(map[K]V) //nolint: errcheck,forcetypeassert // Enforced by generics
-	clear(nm)
-	return nm, func() { m.put(nm) }
 }

@@ -55,4 +55,30 @@ func (simpleURI) Validator(tag TagName, attr AttributeName) (validator Attribute
 	return nil, false
 }
 
+func (simpleURI) ValidateURI(tag TagName, attr AttributeName, _ string) (applies bool, ok bool) {
+	if !isURIAttributeName(attr) {
+		return false, true
+	}
+	if attr == "xlink:href" || attr == "xml:base" {
+		return true, false
+	}
+	_, found := uris[tag][attr]
+	if found {
+		return true, false
+	}
+	return false, true
+}
+
+func isURIAttributeName(attr AttributeName) bool {
+	switch attr {
+	case "href", "src", "srcset", "cite", "action", "formaction", "poster",
+		"data", "background", "ping", "usemap", "longdesc", "imagesrcset",
+		"srcdoc", "content", "value", "code", "codebase", "archive", "classid",
+		"manifest", "profile", "dynsrc", "lowsrc", "pluginspage", "pluginurl",
+		"xlink:href", "xml:base":
+		return true
+	}
+	return false
+}
+
 var defaultURIPolicy = simpleURI{}

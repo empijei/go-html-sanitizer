@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -66,9 +67,16 @@ func main() {
 	SanitizeEP.Register(mux, func(_ context.Context, req string) (Response, error) {
 		var resp Response
 
-		start := time.Now()
-		resp.DOMSanitized = p.SanitizeString(req)
-		resp.TookDOMUs = time.Since(start).Microseconds()
+		var domMed, tokMed time.Duration
+		resp.DOMSanitized, domMed = measureMedian(func() string {
+			return p.SanitizeString(req)
+		})
+		resp.TookDOMUs = domMed.Microseconds()
+
+		resp.TOKSanitized, tokMed = measureMedian(func() string {
+			return bm.Sanitize(req)
+		})
+		resp.TookTOKUs = tokMed.Microseconds()
 
 		var tr sanitize.Trace
 		_ = p.SanitizeInspect(io.Discard, strings.NewReader(req), tr.Inspector())
@@ -85,10 +93,6 @@ func main() {
 				Summary: ev.String(),
 			})
 		}
-
-		start = time.Now()
-		resp.TOKSanitized = bm.Sanitize(req)
-		resp.TookTOKUs = time.Since(start).Microseconds()
 
 		return resp, nil
 	})
@@ -110,4 +114,29 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil {
 		fmt.Println("Server error:", err)
 	}
+}
+
+// measureMedian runs fn in a short burst (up to maxRuns within burstBudget)
+// and returns the output along with the median execution duration so single-run
+// OS scheduling or GC pauses do not skew the reported timing.
+func measureMedian(fn func() string) (out string, median time.Duration) {
+	const (
+		maxRuns     = 101
+		burstBudget = 50 * time.Millisecond
+	)
+	var samples [maxRuns]time.Duration
+	n := 0
+	budgetStart := time.Now()
+	for n < maxRuns {
+		t0 := time.Now()
+		out = fn()
+		samples[n] = time.Since(t0)
+		n++
+		if time.Since(budgetStart) >= burstBudget {
+			break
+		}
+	}
+	got := samples[:n]
+	slices.Sort(got)
+	return out, got[len(got)/2]
 }

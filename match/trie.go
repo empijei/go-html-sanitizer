@@ -9,43 +9,93 @@ func asciiToLower(r rune) rune {
 	return r
 }
 
+type trieEdge struct {
+	r     rune
+	child *trie
+}
+
+const maxSliceTrieEdges = 8
+
 type trie struct {
+	edges    []trieEdge
 	children map[rune]*trie
 	final    bool
 	toLower  bool
 }
 
-func (t *trie) insert(w string) {
-	if len(w) == 0 {
-		t.final = true
+func (t *trie) findChild(r rune) *trie {
+	if t.children != nil {
+		return t.children[r]
+	}
+	for i := range t.edges {
+		if t.edges[i].r == r {
+			return t.edges[i].child
+		}
+	}
+	return nil
+}
+
+func (t *trie) setChild(r rune, child *trie) {
+	if t.children != nil {
+		t.children[r] = child
 		return
 	}
-	r, size := utf8.DecodeRuneInString(w)
-	if t.children == nil {
-		t.children = map[rune]*trie{}
+	for i := range t.edges {
+		if t.edges[i].r == r {
+			t.edges[i].child = child
+			return
+		}
 	}
-	if t.toLower {
-		r = asciiToLower(r)
+	if len(t.edges) < maxSliceTrieEdges {
+		t.edges = append(t.edges, trieEdge{r: r, child: child})
+		return
 	}
-	child := t.children[r]
-	if child == nil {
-		child = &trie{toLower: t.toLower}
+	t.children = make(map[rune]*trie, len(t.edges)+1)
+	for _, e := range t.edges {
+		t.children[e.r] = e.child
 	}
+	t.edges = nil
 	t.children[r] = child
-	child.insert(w[size:])
+}
+
+func (t *trie) insert(w string) {
+	cur := t
+	for len(w) > 0 {
+		r, size := utf8.DecodeRuneInString(w)
+		if cur.toLower {
+			r = asciiToLower(r)
+		}
+		child := cur.findChild(r)
+		if child == nil {
+			child = &trie{toLower: cur.toLower}
+			cur.setChild(r, child)
+		}
+		cur = child
+		w = w[size:]
+	}
+	cur.final = true
 }
 
 func (t *trie) match(s string, start int) (advance int, ok bool) {
-	if start >= len(s) {
-		return start, t.final
+	cur := t
+	for start < len(s) {
+		var r rune
+		var size int
+		if b := s[start]; b < utf8.RuneSelf {
+			r = rune(b)
+			size = 1
+		} else {
+			size, r = peek(s[start:])
+		}
+		if cur.toLower {
+			r = asciiToLower(r)
+		}
+		child := cur.findChild(r)
+		if child == nil {
+			return start, cur.final
+		}
+		cur = child
+		start += size
 	}
-	size, r := peek(s[start:])
-	if t.toLower {
-		r = asciiToLower(r)
-	}
-	child := t.children[r]
-	if child == nil {
-		return start, t.final
-	}
-	return child.match(s, start+size)
+	return start, cur.final
 }
