@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/empijei/go-html-sanitizer/internal/uriattrs"
 	"github.com/empijei/go-html-sanitizer/sanitize"
@@ -19,21 +20,24 @@ func refIsValidURI(u *URIs, kind uriattrs.Kind, raw string) bool {
 	if u == nil || raw == "" {
 		return false
 	}
-	if containsWhiteSpace(raw) {
-		if !strings.HasPrefix(raw, "data:") {
+	if containsForbiddenNonASCII(raw) {
+		return false
+	}
+	if strings.IndexFunc(raw, unicode.IsSpace) >= 0 {
+		if len(raw) < 5 || !strings.EqualFold(raw[:5], "data:") {
 			return false
 		}
 		if raw != strings.TrimSpace(raw) {
 			return false
 		}
-		raw = stripNewLines(raw)
+		raw = newLineStripper.Replace(raw)
 	}
 	pu, err := url.Parse(raw)
-	if err != nil || pu.String() != raw {
+	if err != nil || !canonicalURLMatches(raw, pu) {
 		return false
 	}
 	if kind == uriattrs.Fragment {
-		return pu.Scheme == "" && pu.Host == "" && pu.Path == "" && !pu.ForceQuery && pu.RawQuery == "" && pu.Fragment != ""
+		return strings.HasPrefix(raw, "#") && pu.Scheme == "" && pu.Host == "" && pu.User == nil && pu.Path == "" && !pu.ForceQuery && pu.RawQuery == "" && pu.Fragment != ""
 	}
 	if pu.Scheme == "" {
 		if pu.Host != "" || strings.HasPrefix(raw, "//") {
@@ -87,6 +91,20 @@ func TestProp_URIsMcKeemanDifferential(t *testing.T) {
 		"data:image/png;base64,iVBORw0KGgo= ", "ftp://example.com/a",
 		"https://example.com/a'b!c$d&e(f)g*h+i,j;k=l:m@n",
 		"https://example.com/a?b=1&c=2#d?e=3",
+		"https://en.wikipedia.org/wiki/Café",
+		"HTTPS://example.com/wiki/Café?q=über#sección",
+		"/wiki/München",
+		"#sección",
+		"MAILTO:user@example.com",
+		"DATA:image/png;base64,iVBORw0KGgo=",
+		"DATA:image/png;base64,\niVBORw0KGgo=",
+		"https://example.com/\xff",
+		"https://example.com/a\u00a0b",
+		"https://example.com/a\u0085b",
+		"https://example.com/a\u202eb",
+		"https://example.com/?q=\u202e",
+		"#\u202e",
+		"//00000000@#00",
 	}
 
 	targets := uriattrs.AllTargets()
@@ -137,8 +155,8 @@ func TestProp_URIsMcKeemanDifferential(t *testing.T) {
 
 	// Tier-2 raw-wire URI generator.
 	rng := rand.New(rand.NewPCG(0x11223344, 0x55667788))
-	alpha := "abAB09:/?#[]@!$&'()*+,;=.-_~%\\ \t\n\r\f\x00"
-	prefixes := []string{"", "https://", "http://", "https:", "//", "/", "#", "mailto:", "data:", "javascript:", "HTTP://", "./"}
+	alpha := "abAB09:/?#[]@!$&'()*+,;=.-_~%\\ \t\n\r\f\x00é中\u00a0\u202e\xff"
+	prefixes := []string{"", "https://", "HTTPS://", "http://", "https:", "//", "/", "#", "mailto:", "MAILTO:", "data:", "DATA:", "javascript:", "HTTP://", "./"}
 	kinds := []uriattrs.Kind{uriattrs.External, uriattrs.Resource, uriattrs.ImageResource, uriattrs.Fragment}
 	for trial := range 2500 {
 		p := prefixes[rng.IntN(len(prefixes))]
@@ -214,14 +232,14 @@ func TestProp_SrcsetWHATWGDifferential(t *testing.T) {
 			rem := s
 			nCand := 0
 			for {
-				rem = trimASCIIWhitespaceLeft(rem)
+				rem = strings.TrimLeft(rem, asciiWhitespace)
 				if rem == "" {
 					break
 				}
 				if rem[0] == ',' {
 					t.Fatalf("[%s] accepted srcset with leading/consecutive comma: %q", label, s)
 				}
-				end := indexASCIIWhitespace(rem)
+				end := strings.IndexAny(rem, asciiWhitespace)
 				var urlPart string
 				if end < 0 {
 					urlPart, rem = rem, ""
@@ -240,18 +258,18 @@ func TestProp_SrcsetWHATWGDifferential(t *testing.T) {
 					t.Fatalf("[%s] accepted srcset with invalid URL %q in %q", label, urlPart, s)
 				}
 				nCand++
-				rem = trimASCIIWhitespaceLeft(rem)
+				rem = strings.TrimLeft(rem, asciiWhitespace)
 				if rem == "" {
 					break
 				}
 				if ci := strings.IndexByte(rem, ','); ci >= 0 {
-					desc := trimASCIIWhitespace(rem[:ci])
+					desc := strings.Trim(rem[:ci], asciiWhitespace)
 					if desc != "" && !matchWidthOrDensityDescriptor(desc) {
 						t.Fatalf("[%s] accepted srcset with invalid desc %q in %q", label, desc, s)
 					}
 					rem = rem[ci+1:]
 				} else {
-					desc := trimASCIIWhitespace(rem)
+					desc := strings.Trim(rem, asciiWhitespace)
 					if desc != "" && !matchWidthOrDensityDescriptor(desc) {
 						t.Fatalf("[%s] accepted srcset with invalid desc %q in %q", label, desc, s)
 					}

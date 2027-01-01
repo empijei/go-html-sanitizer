@@ -21,8 +21,9 @@ func TestProp_AttrMatchersSafety(t *testing.T) {
 		if SafeRune(r) != wantSafe {
 			t.Fatalf("SafeRune(0x%02x)=%v want %v", b, SafeRune(r), wantSafe)
 		}
-		if FreeText(s) != wantSafe {
-			t.Fatalf("FreeText(0x%02x)=%v want %v", b, FreeText(s), wantSafe)
+		wantFreeText := r != '<' && r != '>' && r != 0x7f && (r >= 0x20 || r == '\t' || r == '\n' || r == '\r')
+		if FreeText(s) != wantFreeText {
+			t.Fatalf("FreeText(0x%02x)=%v want %v", b, FreeText(s), wantFreeText)
 		}
 		wantID := wantSafe && !unicode.IsSpace(r)
 		if ID(s) != wantID {

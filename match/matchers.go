@@ -13,14 +13,7 @@ import (
 func OptSpace() Step { return optSpace }
 
 func optSpace(s string) (remainder string, ok bool) {
-	for {
-		size, r := peek(s)
-		if size == 0 || !unicode.IsSpace(r) {
-			break
-		}
-		s = s[size:]
-	}
-	return s, true
+	return strings.TrimLeftFunc(s, unicode.IsSpace), true
 }
 
 // Integer consumes a number, only returns true if it was a number.
@@ -199,10 +192,7 @@ func WordsToLower(accept ...string) Step {
 //	/word/
 func Exact(accept string) Step {
 	return func(s string) (string, bool) {
-		if !strings.HasPrefix(s, accept) {
-			return s, false
-		}
-		return s[len(accept):], true
+		return strings.CutPrefix(s, accept)
 	}
 }
 

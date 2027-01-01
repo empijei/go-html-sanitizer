@@ -197,18 +197,10 @@ func serializeStyle(toks iter.Seq[StyleToken]) string {
 	return sb.String()
 }
 
+const cssSpace = " \t\n\r\f"
+
 func isCSSSpace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f'
-}
-
-func trimCSSSpace(s string) string {
-	for len(s) > 0 && isCSSSpace(s[0]) {
-		s = s[1:]
-	}
-	for len(s) > 0 && isCSSSpace(s[len(s)-1]) {
-		s = s[:len(s)-1]
-	}
-	return s
 }
 
 func isCSSIdentStart(b byte) bool {
@@ -225,25 +217,6 @@ func isCSSIdent(s string) bool {
 	}
 	for i := 1; i < len(s); i++ {
 		if !isCSSIdentChar(s[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-func equalFoldASCII(a, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := 0; i < len(a); i++ {
-		ca, cb := a[i], b[i]
-		if ca >= 'A' && ca <= 'Z' {
-			ca += 'a' - 'A'
-		}
-		if cb >= 'A' && cb <= 'Z' {
-			cb += 'a' - 'A'
-		}
-		if ca != cb {
 			return false
 		}
 	}
@@ -360,18 +333,19 @@ func parseStyleDecl(decl string) (tok StyleToken, detail string, ok bool) {
 	if !hasColon {
 		return StyleToken{}, "missing ':' in CSS declaration", false
 	}
-	prop := trimCSSSpace(rawProp)
+	prop := strings.Trim(rawProp, cssSpace)
 	if !isCSSIdent(prop) {
 		return StyleToken{}, "invalid CSS property name", false
 	}
 	prop = strings.ToLower(prop)
 
 	rawExpr, prio, hasBang := strings.Cut(rawVal, "!")
-	if hasBang && !equalFoldASCII(trimCSSSpace(prio), "important") {
+	trimmedPrio := strings.Trim(prio, cssSpace)
+	if hasBang && (len(trimmedPrio) != len("important") || !strings.EqualFold(trimmedPrio, "important")) {
 		return StyleToken{}, "invalid !important suffix for property " + prop, false
 	}
 
-	expr := trimCSSSpace(rawExpr)
+	expr := strings.Trim(rawExpr, cssSpace)
 	if expr == "" {
 		return StyleToken{}, "empty CSS expression for property " + prop, false
 	}

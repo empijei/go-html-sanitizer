@@ -16,9 +16,13 @@ var (
 	integer = match.Integer().Matcher()
 	colSpan = match.NonNegativeIntBetween(0, 1000).Matcher()
 	rowSpan = match.NonNegativeIntBetween(0, 65534).Matcher()
-	colGrp  = match.NonNegativeIntBetween(1, 1000).Matcher()
-	anon    = match.Exact("anonymous").Matcher()
-	blank   = match.Exact("_blank").Matcher()
+	colGrp    = match.NonNegativeIntBetween(1, 1000).Matcher()
+	dimension = match.Or(
+		match.Combine(match.NonNegativeIntBetween(0, 100), match.Exact("%")),
+		match.NonNegativeIntBetween(0, 10000),
+	).Matcher()
+	anon  = match.Exact("anonymous").Matcher()
+	blank = match.Exact("_blank").Matcher()
 )
 
 // Base returns a minimal [sanitize.PolicyBuilder] pre-configured with safe
@@ -202,8 +206,8 @@ func AllowImages() sanitize.Filter {
 			"usemap":      attr.UseMap,
 			"alt":         attr.FreeText,
 			"src":         sanitize.AnyValue,
-			"height":      attr.NumberOrPercent,
-			"width":       attr.NumberOrPercent,
+			"height":      dimension,
+			"width":       dimension,
 			"crossorigin": anon,
 		},
 	}
@@ -215,21 +219,21 @@ func AllowTables() sanitize.Filter {
 		"caption": sanitize.NoAttributes,
 		"col": {
 			"align":  attr.CellAlign,
-			"height": attr.NumberOrPercent,
-			"width":  attr.NumberOrPercent,
+			"height": dimension,
+			"width":  dimension,
 			"span":   colGrp,
 			"valign": attr.CellVerticalAlign,
 		},
 		"colgroup": {
 			"align":  attr.CellAlign,
-			"height": attr.NumberOrPercent,
-			"width":  attr.NumberOrPercent,
+			"height": dimension,
+			"width":  dimension,
 			"span":   colGrp,
 			"valign": attr.CellVerticalAlign,
 		},
 		"table": {
-			"height":  attr.NumberOrPercent,
-			"width":   attr.NumberOrPercent,
+			"height":  dimension,
+			"width":   dimension,
 			"summary": attr.FreeText,
 		},
 		"tbody": {
@@ -241,11 +245,11 @@ func AllowTables() sanitize.Filter {
 			"align":   attr.CellAlign,
 			"colspan": colSpan,
 			"headers": attr.SpaceSeparatedTokens,
-			"height":  attr.NumberOrPercent,
+			"height":  dimension,
 			"nowrap":  attr.NoWrap,
 			"rowspan": rowSpan,
 			"valign":  attr.CellVerticalAlign,
-			"width":   attr.NumberOrPercent,
+			"width":   dimension,
 		},
 		"tfoot": {
 			"align":  attr.CellAlign,
@@ -256,12 +260,12 @@ func AllowTables() sanitize.Filter {
 			"align":   attr.CellAlign,
 			"colspan": colSpan,
 			"headers": attr.SpaceSeparatedTokens,
-			"height":  attr.NumberOrPercent,
+			"height":  dimension,
 			"nowrap":  attr.NoWrap,
 			"rowspan": rowSpan,
 			"scope":   attr.THScope,
 			"valign":  attr.CellVerticalAlign,
-			"width":   attr.NumberOrPercent,
+			"width":   dimension,
 		},
 		"thead": {
 			"align":  attr.CellAlign,

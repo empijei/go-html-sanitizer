@@ -191,10 +191,10 @@ func checkStyleTokenPostconditions(tok StyleToken) error {
 	if strings.ToLower(tok.Property) != tok.Property {
 		return fmt.Errorf("property %q is not lowercase", tok.Property)
 	}
-	if trimCSSSpace(tok.Property) != tok.Property {
+	if strings.Trim(tok.Property, cssSpace) != tok.Property {
 		return fmt.Errorf("property %q is not trimmed", tok.Property)
 	}
-	if trimCSSSpace(tok.Expression) != tok.Expression {
+	if strings.Trim(tok.Expression, cssSpace) != tok.Expression {
 		return fmt.Errorf("expression %q is not trimmed", tok.Expression)
 	}
 	if tok.Expression == "" {

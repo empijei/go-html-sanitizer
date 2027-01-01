@@ -124,10 +124,10 @@ monospace ;position :absolute;
 			if strings.Contains(tok.Property, ":") {
 				t.Errorf("property contains ':': %q", tok.Property)
 			}
-			if trimmed := trimCSSSpace(tok.Property); trimmed != tok.Property {
+			if trimmed := strings.Trim(tok.Property, cssSpace); trimmed != tok.Property {
 				t.Errorf("failed to trim property: %q %q", tok.Property, trimmed)
 			}
-			if trimmed := trimCSSSpace(tok.Expression); trimmed != tok.Expression {
+			if trimmed := strings.Trim(tok.Expression, cssSpace); trimmed != tok.Expression {
 				t.Errorf("failed to trim value: %q %q", tok.Expression, trimmed)
 			}
 			if strings.Contains(tok.Expression, "!") {

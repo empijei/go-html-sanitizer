@@ -406,6 +406,32 @@ func TestUGCHighRegressions(t *testing.T) {
 			pNoTarget.SanitizeString(`<a id="top" href="https://example.com" target="_blank">ok</a>`))
 	})
 
+	t.Run("FreeText alt and title allow apostrophes quotes and ampersands", func(t *testing.T) {
+		got := ugcp.SanitizeString(`<img src="https://example.com/a.png" alt="Alice's &quot;Q&amp;A&quot; dog"><p title="R&amp;D 'note'">hi</p><p title="bad<tag>">no</p>`)
+		testutil.Equal(t, `<img src="https://example.com/a.png" alt="Alice&#39;s &#34;Q&amp;A&#34; dog" crossorigin="anonymous"/><p title="R&amp;D &#39;note&#39;">hi</p><p>no</p>`, got)
+	})
+
+	t.Run("UTF-8 IRIs and uppercase schemes are allowed while BiDi and padding are rejected", func(t *testing.T) {
+		testutil.Equal(t, `<a href="https://en.wikipedia.org/wiki/Café" rel="nofollow noreferrer ugc" target="_blank">wiki</a>`,
+			ugcp.SanitizeString(`<a href="https://en.wikipedia.org/wiki/Café">wiki</a>`))
+		testutil.Equal(t, `<a href="/wiki/München" rel="nofollow noreferrer ugc">city</a>`,
+			ugcp.SanitizeString(`<a href="/wiki/München">city</a>`))
+		testutil.Equal(t, `<a href="HTTPS://example.com" rel="nofollow noreferrer ugc" target="_blank">up</a>`,
+			ugcp.SanitizeString(`<a href="HTTPS://example.com">up</a>`))
+		testutil.Equal(t, `bidi`,
+			ugcp.SanitizeString("<a href=\"https://example.com/\u202e\">bidi</a>"))
+		testutil.Equal(t, `pad`,
+			ugcp.SanitizeString(`<a href=" HTTPS://example.com ">pad</a>`))
+	})
+
+	t.Run("img and table width and height are bounded", func(t *testing.T) {
+		in := `<img src="https://example.com/a.png" width="10000" height="100%"><img src="https://example.com/b.png" width="10001" height="101%">` +
+			`<table width="0%" height="0"><colgroup span="1" width="500"><col span="1" width="50%"></colgroup><tbody><tr><th width="999999999" height="-1">H</th><td width="100%" height="10000">D</td></tr></tbody></table>`
+		want := `<img src="https://example.com/a.png" width="10000" height="100%" crossorigin="anonymous"/><img src="https://example.com/b.png" crossorigin="anonymous"/>` +
+			`<table width="0%" height="0"><colgroup span="1" width="500"><col span="1" width="50%"/></colgroup><tbody><tr><th>H</th><td width="100%" height="10000">D</td></tr></tbody></table>`
+		testutil.Equal(t, want, ugcp.SanitizeString(in))
+	})
+
 	t.Run("PrefixIDs covers all DOM-clobbering name tags and validates prefix", func(t *testing.T) {
 		b := &sanitize.PolicyBuilder{
 			Allow: sanitize.Filter{

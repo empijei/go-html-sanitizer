@@ -26,12 +26,29 @@ func TestURIsValid(t *testing.T) {
 	u := NewURIs()
 
 	testutil.Equal(t, true, u.valid("https://example.com/path"))
+	testutil.Equal(t, true, u.valid("HTTPS://example.com/path"))
+	testutil.Equal(t, true, u.valid("https://en.wikipedia.org/wiki/Café"))
+	testutil.Equal(t, true, u.valid("/wiki/München"))
+	testutil.Equal(t, true, u.valid("https://example.com/search?q=café#sección"))
 	testutil.Equal(t, true, u.valid("/relative/path"))
 	testutil.Equal(t, true, u.valid("#fragment"))
+	testutil.Equal(t, true, u.valid("#sección"))
 	testutil.Equal(t, true, u.validForType("mailto:user@example.com", uriattrs.External))
+	testutil.Equal(t, true, u.validForType("MAILTO:user@example.com", uriattrs.External))
 	testutil.Equal(t, false, u.validForType("mailto:user@example.com", uriattrs.ImageResource))
 	testutil.Equal(t, true, u.validForType("data:image/png;base64,iVBORw0KGgo=", uriattrs.ImageResource))
+	testutil.Equal(t, true, u.validForType("DATA:image/png;base64,iVBORw0KGgo=", uriattrs.ImageResource))
 	testutil.Equal(t, false, u.validForType("data:image/png;base64,iVBORw0KGgo=", uriattrs.External))
+
+	// Invalid UTF-8, non-ASCII whitespace, C1 controls, and BiDi controls must be rejected.
+	testutil.Equal(t, false, u.valid("https://example.com/\xff"))
+	testutil.Equal(t, false, u.valid("https://example.com/a\u00a0b"))
+	testutil.Equal(t, false, u.valid("https://example.com/a\u0085b"))
+	testutil.Equal(t, false, u.valid("https://example.com/a\u202eb"))
+	testutil.Equal(t, false, u.valid("https://example.com/a\u200db"))
+	testutil.Equal(t, false, u.valid("https://example.com/?q=\u202e"))
+	testutil.Equal(t, false, u.valid("#\u202e"))
+	testutil.Equal(t, false, u.valid("HTTPS://example.com/a b"))
 
 	// data: URIs require ;base64, and valid non-empty base64 payload.
 	testutil.Equal(t, false, u.valid("data:image/png;notbase64,AAAA"))
@@ -151,6 +168,7 @@ func TestURIsValid(t *testing.T) {
 		{"https://example.com", false},
 		{"/foo", false},
 		{"//example.com", false},
+		{"//00000000@#00", false},
 		{"javascript:void(0)", false},
 	} {
 		applies, ok := u.ValidateURI("img", "usemap", tc.val)
@@ -186,6 +204,8 @@ func TestURIsExplainURI(t *testing.T) {
 		wantSubstr     string
 	}{
 		{"a", "href", "javascript:alert(1)", `scheme "javascript" is not allowed`},
+		{"a", "href", "https://example.com/\u202e", "non-graphic/whitespace"},
+		{"a", "href", "https://example.com/\xff", "invalid UTF-8"},
 		{"a", "href", "//example.com/x", "protocol-relative"},
 		{"a", "href", "https://user:pass@example.com/", "userinfo credentials"},
 		{"a", "href", "https://:443", "missing hostname"},
@@ -219,6 +239,13 @@ var uriFastSlowSamples = []string{
 	"https://example.com/a'b!c$d&e(f)g*h+i,j;k=l:m@n",
 	"https://user@example.com/", "https://:443", "https:evil.com",
 	"https://example.com/foo bar", "https://example.com/%20", "https://[::1]/a",
+	"HTTPS://example.com", "HTTPS://example.com/wiki/Café?q=über#sección",
+	"https://en.wikipedia.org/wiki/Café", "/wiki/München", "#sección",
+	"https://example.com/\xff", "https://example.com/a\u00a0b", "https://example.com/a\u0085b",
+	"https://example.com/a\u202eb", "https://example.com/a\u200db", "https://example.com/?q=\u202e", "#\u202e",
+	"MAILTO:user@example.com", "DATA:image/png;base64,iVBORw0KGgo=",
+	"DATA:image/png;base64,\niVBORw0KGgo=",
+	"//00000000@#00",
 }
 
 func TestHasNetworkHostMalformedURLs(t *testing.T) {

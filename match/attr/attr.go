@@ -14,20 +14,20 @@ import (
 // than tab/LF/CR, and Unicode BiDi control characters).
 func SafeRune(r rune) bool {
 	switch r {
-	case '"', '\'', '&', '<', '>', 0x7f,
-		'\u061c', // Arabic Letter Mark
-		'\u200e', // Left-To-Right Mark
-		'\u200f': // Right-To-Left Mark
+	case '"', '\'', '&', '<', '>', 0x7f:
 		return false
 	}
 	if r < 0x20 && r != '\t' && r != '\n' && r != '\r' {
 		return false
 	}
-	// Reject Unicode BiDi override/embedding/isolate control characters.
-	if (r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069') {
-		return false
+	return !unicode.Is(unicode.Bidi_Control, r)
+}
+
+func isFreeTextRune(r rune) bool {
+	if r == '"' || r == '\'' || r == '&' {
+		return true
 	}
-	return true
+	return SafeRune(r)
 }
 
 func isIDRune(r rune) bool {
@@ -70,7 +70,7 @@ func matchAllRunes(s string, ascii *[128]bool, fallback func(rune) bool) bool {
 }
 
 var (
-	safeASCIIRune     = asciiTable(SafeRune)
+	freeTextASCIIRune = asciiTable(isFreeTextRune)
 	idASCIIRune       = asciiTable(isIDRune)
 	nameASCIIRune     = asciiTable(isNameRune)
 	spaceSepASCIIRune = asciiTable(isSpaceSeparatedTokenRune)
@@ -146,8 +146,10 @@ func Dir(s string) bool { return dirMatcher(s) }
 // Lang matches BCP 47-style language codes (e.g., "en", "en-US", "es-419", "zh-Hans-CN").
 func Lang(s string) bool { return len(s) <= 35 && langMatcher(s) }
 
-// FreeText matches text composed of [SafeRune] characters (or empty).
-func FreeText(s string) bool { return matchAllRunes(s, &safeASCIIRune, SafeRune) }
+// FreeText matches free-text HTML attribute values (or empty), allowing
+// [SafeRune] characters plus quotes and ampersands ('"', '\'', '&') while
+// still blocking '<', '>', control characters, and Unicode BiDi controls.
+func FreeText(s string) bool { return matchAllRunes(s, &freeTextASCIIRune, isFreeTextRune) }
 
 // Name matches non-empty alphanumeric characters, dashes, and underscores.
 func Name(s string) bool { return len(s) > 0 && matchAllRunes(s, &nameASCIIRune, isNameRune) }

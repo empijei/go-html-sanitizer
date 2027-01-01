@@ -9,9 +9,10 @@ import (
 	"net/url"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
-	"github.com/empijei/go-html-sanitizer/match"
 	"github.com/empijei/go-html-sanitizer/internal/uriattrs"
+	"github.com/empijei/go-html-sanitizer/match"
 	"github.com/empijei/go-html-sanitizer/sanitize"
 )
 
@@ -22,8 +23,11 @@ import (
 //   - "http" and "https" URLs must include a non-empty hostname and no userinfo.
 //   - "data" URIs are permitted only on image and srcset attributes.
 //   - "mailto" URIs are permitted only on external navigational attributes.
-//   - Protocol-relative URLs ("//..."), non-canonical URLs, and whitespace-padded
-//     URLs are rejected.
+//   - Protocol-relative URLs ("//..."), non-canonical ASCII URLs, and
+//     whitespace-padded URLs are rejected. Valid UTF-8 graphic IRIs (without
+//     whitespace, control, or non-graphic format characters such as BiDi
+//     controls) and case-insensitive ASCII schemes (e.g. "HTTPS://") are
+//     accepted.
 //   - Dangerous attributes such as xml:base, iframe.srcdoc, meta.content, and
 //     param.value are always blocked.
 //
@@ -165,24 +169,27 @@ func (u *URIs) explainForType(rawurl string, kind uriattrs.Kind) (bool, string) 
 	if rawurl == "" {
 		return false, "empty URL"
 	}
-	if containsWhiteSpace(rawurl) {
-		if !strings.HasPrefix(rawurl, `data:`) {
+	if containsForbiddenNonASCII(rawurl) {
+		return false, "invalid UTF-8 or non-graphic/whitespace non-ASCII character in URL"
+	}
+	if strings.IndexFunc(rawurl, unicode.IsSpace) >= 0 {
+		if len(rawurl) < 5 || !strings.EqualFold(rawurl[:5], "data:") {
 			return false, "whitespace not allowed in URL"
 		}
 		if rawurl != strings.TrimSpace(rawurl) {
 			return false, "leading or trailing whitespace not allowed"
 		}
-		rawurl = stripNewLines(rawurl)
+		rawurl = newLineStripper.Replace(rawurl)
 	}
 	pu, err := url.Parse(rawurl)
 	if err != nil {
 		return false, "invalid URL syntax: " + err.Error()
 	}
-	if pu.String() != rawurl {
-		return false, "URL is not in canonical form (contains unescaped characters or non-lowercase scheme)"
+	if !canonicalURLMatches(rawurl, pu) {
+		return false, "URL is not in canonical form (contains unescaped ASCII characters)"
 	}
 	if kind == uriattrs.Fragment {
-		if pu.Scheme == "" && pu.Host == "" && pu.Path == "" && !pu.ForceQuery && pu.RawQuery == "" && pu.Fragment != "" {
+		if strings.HasPrefix(rawurl, "#") && pu.Scheme == "" && pu.Host == "" && pu.User == nil && pu.Path == "" && !pu.ForceQuery && pu.RawQuery == "" && pu.Fragment != "" {
 			return true, ""
 		}
 		return false, "usemap must be a same-document #fragment reference"
@@ -245,14 +252,7 @@ func explainDataURI(u *url.URL) string {
 	default:
 		return fmt.Sprintf("unsupported data: URI media type %q", meta)
 	}
-	var sb strings.Builder
-	sb.Grow(len(payload))
-	for i := 0; i < len(payload); i++ {
-		if !isASCIIWhitespace(payload[i]) {
-			sb.WriteByte(payload[i])
-		}
-	}
-	cleaned := sb.String()
+	cleaned := asciiWhitespaceStripper.Replace(payload)
 	if cleaned == "" {
 		return "empty data: URI payload"
 	}
@@ -269,7 +269,7 @@ func (u *URIs) explainSet(attrVal string) (bool, string) {
 	s := attrVal
 	count := 0
 	for {
-		s = trimASCIIWhitespaceLeft(s)
+		s = strings.TrimLeft(s, asciiWhitespace)
 		if s == "" {
 			if count == 0 {
 				return false, "empty srcset"
@@ -279,7 +279,7 @@ func (u *URIs) explainSet(attrVal string) (bool, string) {
 		if s[0] == ',' {
 			return false, "stray leading or consecutive comma in srcset"
 		}
-		end := indexASCIIWhitespace(s)
+		end := strings.IndexAny(s, asciiWhitespace)
 		var urlPart string
 		if end < 0 {
 			urlPart = s
@@ -297,7 +297,7 @@ func (u *URIs) explainSet(attrVal string) (bool, string) {
 				return false, fmt.Sprintf("srcset candidate %q: %s", urlPart, reason)
 			}
 			count++
-			if trimASCIIWhitespaceLeft(s) == "" {
+			if strings.TrimLeft(s, asciiWhitespace) == "" {
 				return false, "trailing comma with no candidate in srcset"
 			}
 			continue
@@ -306,19 +306,19 @@ func (u *URIs) explainSet(attrVal string) (bool, string) {
 			return false, fmt.Sprintf("srcset candidate %q: %s", urlPart, reason)
 		}
 		count++
-		s = trimASCIIWhitespaceLeft(s)
+		s = strings.TrimLeft(s, asciiWhitespace)
 		if s == "" {
 			return true, ""
 		}
 		commaIdx := strings.IndexByte(s, ',')
 		var desc string
 		if commaIdx < 0 {
-			desc = trimASCIIWhitespace(s)
+			desc = strings.Trim(s, asciiWhitespace)
 			s = ""
 		} else {
-			desc = trimASCIIWhitespace(s[:commaIdx])
+			desc = strings.Trim(s[:commaIdx], asciiWhitespace)
 			s = s[commaIdx+1:]
-			if trimASCIIWhitespaceLeft(s) == "" {
+			if strings.TrimLeft(s, asciiWhitespace) == "" {
 				return false, "trailing comma with no candidate in srcset"
 			}
 		}
@@ -488,12 +488,12 @@ func (u *URIs) validForType(rawurl string, kind uriattrs.Kind) bool {
 		if isSafePathOrFrag(rawurl[1:], true) {
 			return true
 		}
-		if containsWhiteSpace(rawurl) {
+		if containsForbiddenNonASCII(rawurl) || strings.IndexFunc(rawurl, unicode.IsSpace) >= 0 {
 			return false
 		}
 		pu, err := url.Parse(rawurl)
-		return err == nil && pu.String() == rawurl &&
-			pu.Scheme == "" && pu.Host == "" && pu.Path == "" &&
+		return err == nil && canonicalURLMatches(rawurl, pu) &&
+			pu.Scheme == "" && pu.Host == "" && pu.User == nil && pu.Path == "" &&
 			!pu.ForceQuery && pu.RawQuery == "" && pu.Fragment != ""
 	}
 	// Zero-allocation fast paths for the most common URL shapes:
@@ -521,22 +521,25 @@ func (u *URIs) validForType(rawurl string, kind uriattrs.Kind) bool {
 			return !u.BlockRelative
 		}
 	}
-	if containsWhiteSpace(rawurl) {
+	if containsForbiddenNonASCII(rawurl) {
+		return false
+	}
+	if strings.IndexFunc(rawurl, unicode.IsSpace) >= 0 {
 		// URLs cannot contain whitespace, unless it is a data-uri
-		if !strings.HasPrefix(rawurl, `data:`) {
+		if len(rawurl) < 5 || !strings.EqualFold(rawurl[:5], "data:") {
 			return false
 		}
 		// Reject leading or trailing whitespace even on data-uris.
 		if rawurl != strings.TrimSpace(rawurl) {
 			return false
 		}
-		rawurl = stripNewLines(rawurl)
+		rawurl = newLineStripper.Replace(rawurl)
 	}
 	pu, err := url.Parse(rawurl)
 	if err != nil {
 		return false
 	}
-	if pu.String() != rawurl {
+	if !canonicalURLMatches(rawurl, pu) {
 		return false
 	}
 	if pu.Scheme == "" {
@@ -582,7 +585,7 @@ func (u *URIs) validSet(attrVal string) (keep bool) {
 	s := attrVal
 	count := 0
 	for {
-		s = trimASCIIWhitespaceLeft(s)
+		s = strings.TrimLeft(s, asciiWhitespace)
 		if s == "" {
 			return count > 0
 		}
@@ -591,7 +594,7 @@ func (u *URIs) validSet(attrVal string) (keep bool) {
 			return false
 		}
 		// Read URL up to next ASCII whitespace.
-		end := indexASCIIWhitespace(s)
+		end := strings.IndexAny(s, asciiWhitespace)
 		var urlPart string
 		if end < 0 {
 			urlPart = s
@@ -613,7 +616,7 @@ func (u *URIs) validSet(attrVal string) (keep bool) {
 			}
 			count++
 			// A trailing comma must be followed by another candidate.
-			if trimASCIIWhitespaceLeft(s) == "" {
+			if strings.TrimLeft(s, asciiWhitespace) == "" {
 				return false
 			}
 			continue
@@ -624,7 +627,7 @@ func (u *URIs) validSet(attrVal string) (keep bool) {
 		}
 		count++
 
-		s = trimASCIIWhitespaceLeft(s)
+		s = strings.TrimLeft(s, asciiWhitespace)
 		if s == "" {
 			return true
 		}
@@ -633,13 +636,13 @@ func (u *URIs) validSet(attrVal string) (keep bool) {
 		commaIdx := strings.IndexByte(s, ',')
 		var desc string
 		if commaIdx < 0 {
-			desc = trimASCIIWhitespace(s)
+			desc = strings.Trim(s, asciiWhitespace)
 			s = ""
 		} else {
-			desc = trimASCIIWhitespace(s[:commaIdx])
+			desc = strings.Trim(s[:commaIdx], asciiWhitespace)
 			s = s[commaIdx+1:]
 			// Trailing comma with no subsequent candidate is rejected.
-			if trimASCIIWhitespaceLeft(s) == "" {
+			if strings.TrimLeft(s, asciiWhitespace) == "" {
 				return false
 			}
 		}
@@ -649,35 +652,12 @@ func (u *URIs) validSet(attrVal string) (keep bool) {
 	}
 }
 
-func isASCIIWhitespace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\f' || b == '\r'
-}
+const asciiWhitespace = " \t\n\f\r"
 
-func trimASCIIWhitespaceLeft(s string) string {
-	i := 0
-	for i < len(s) && isASCIIWhitespace(s[i]) {
-		i++
-	}
-	return s[i:]
-}
-
-func trimASCIIWhitespace(s string) string {
-	s = trimASCIIWhitespaceLeft(s)
-	j := len(s)
-	for j > 0 && isASCIIWhitespace(s[j-1]) {
-		j--
-	}
-	return s[:j]
-}
-
-func indexASCIIWhitespace(s string) int {
-	for i := 0; i < len(s); i++ {
-		if isASCIIWhitespace(s[i]) {
-			return i
-		}
-	}
-	return -1
-}
+var (
+	newLineStripper         = strings.NewReplacer("\n", "", "\r", "")
+	asciiWhitespaceStripper = strings.NewReplacer(" ", "", "\t", "", "\n", "", "\f", "", "\r", "")
+)
 
 var matchWidthOrDensityDescriptor = match.Or(
 	match.Combine(match.NonNegativeIntBetween(1, math.MaxInt64),
@@ -686,34 +666,69 @@ var matchWidthOrDensityDescriptor = match.Or(
 		match.Exact("x")),
 ).Matcher()
 
-func stripNewLines(s string) string {
-	var sb strings.Builder
-	for _, r := range s {
-		switch r {
-		case '\n', '\r':
-			continue
-		}
-		sb.WriteRune(r)
+const upperhex = "0123456789ABCDEF"
+
+func containsForbiddenNonASCII(s string) bool {
+	if !utf8.ValidString(s) {
+		return true
 	}
-	return sb.String()
+	return strings.IndexFunc(s, func(r rune) bool {
+		return r >= utf8.RuneSelf && (!unicode.IsGraphic(r) || unicode.IsSpace(r))
+	}) >= 0
 }
 
-func containsWhiteSpace(s string) bool {
-	for i := 0; i < len(s); i++ {
-		b := s[i]
-		if b >= 0x80 {
-			for _, r := range s[i:] {
-				if unicode.IsSpace(r) {
-					return true
-				}
-			}
+// canonicalURLMatches reports whether rawurl matches pu.String() allowing only
+// ASCII case differences in the scheme and valid UTF-8 runes whose canonical
+// representation is either literal UTF-8 or uppercase percent-encoded bytes.
+func canonicalURLMatches(rawurl string, pu *url.URL) bool {
+	canon := pu.String()
+	rawTail, canonTail := rawurl, canon
+	if pu.Scheme != "" {
+		sn := len(pu.Scheme)
+		if len(rawurl) <= sn || rawurl[sn] != ':' || !strings.EqualFold(rawurl[:sn], pu.Scheme) {
 			return false
 		}
-		if b == ' ' || (b >= '\t' && b <= '\r') {
-			return true
+		if len(canon) <= sn || canon[sn] != ':' {
+			return false
 		}
+		rawTail = rawurl[sn+1:]
+		canonTail = canon[sn+1:]
 	}
-	return false
+	if rawTail == canonTail {
+		return true
+	}
+	ci := 0
+	for ri := 0; ri < len(rawTail); {
+		if rawTail[ri] < utf8.RuneSelf {
+			if ci >= len(canonTail) || canonTail[ci] != rawTail[ri] {
+				return false
+			}
+			ri++
+			ci++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(rawTail[ri:])
+		if r == utf8.RuneError && size == 1 {
+			return false
+		}
+		if ci+size <= len(canonTail) && canonTail[ci:ci+size] == rawTail[ri:ri+size] {
+			ri += size
+			ci += size
+			continue
+		}
+		if ci+3*size > len(canonTail) {
+			return false
+		}
+		for k := range size {
+			b := rawTail[ri+k]
+			if canonTail[ci+3*k] != '%' || canonTail[ci+3*k+1] != upperhex[b>>4] || canonTail[ci+3*k+2] != upperhex[b&0x0f] {
+				return false
+			}
+		}
+		ri += size
+		ci += 3 * size
+	}
+	return ci == len(canonTail)
 }
 
 func filterDataURIs(u *url.URL) (valid bool) {
@@ -734,16 +749,7 @@ func filterDataURIs(u *url.URL) (valid bool) {
 	}
 	// Strip ASCII whitespace (permitted inside multiline base64 data URIs)
 	// and verify the payload is valid standard base64.
-	var sb strings.Builder
-	sb.Grow(len(payload))
-	for i := 0; i < len(payload); i++ {
-		b := payload[i]
-		if isASCIIWhitespace(b) {
-			continue
-		}
-		sb.WriteByte(b)
-	}
-	cleaned := sb.String()
+	cleaned := asciiWhitespaceStripper.Replace(payload)
 	if cleaned == "" {
 		return false
 	}

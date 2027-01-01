@@ -40,11 +40,23 @@ func TestMatch(t *testing.T) {
 	})
 	t.Run("freetext", func(t *testing.T) {
 		check(t, true, attr.FreeText, "Hello World")
+		check(t, true, attr.FreeText, "foo & bar")
+		check(t, true, attr.FreeText, `"quote"`)
+		check(t, true, attr.FreeText, "Alice's dog")
 		check(t, false, attr.FreeText, "<script>")
-		check(t, false, attr.FreeText, "foo & bar")
-		check(t, false, attr.FreeText, `"quote"`)
+		check(t, false, attr.FreeText, "a>b")
 		check(t, false, attr.FreeText, "hello\u202eworld")
 		check(t, false, attr.FreeText, "hello\x00world")
+	})
+	t.Run("safe-rune", func(t *testing.T) {
+		for _, r := range []rune{'\'', '"', '&', '<', '>', 0x00, 0x7f, '\u202e'} {
+			if attr.SafeRune(r) {
+				t.Errorf("SafeRune(%q): got true want false", r)
+			}
+		}
+		if !attr.SafeRune('a') {
+			t.Errorf("SafeRune('a'): got false want true")
+		}
 	})
 	t.Run("name", func(t *testing.T) {
 		check(t, true, attr.Name, "my-element-123")
